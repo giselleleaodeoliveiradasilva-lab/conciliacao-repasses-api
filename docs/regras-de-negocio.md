@@ -1,0 +1,209 @@
+# Regras de Negócio
+
+> **Documento normativo.** Todo código, teste e revisão deste projeto deve respeitar estas regras.
+> Cada regra tem um identificador estável (`RN-xx`) que é citado em testes (`test_rnXX_...`),
+> em comentários de código quando necessário e nos achados do Agente Revisor.
+>
+> Alterar uma regra exige: (1) atualizar este documento, (2) registrar ou atualizar um ADR quando
+> a mudança for de decisão, (3) ajustar os testes que citam a regra.
+
+Termos em negrito estão definidos no [Glossário](glossario.md).
+
+---
+
+## Visão geral do fluxo
+
+1. Uma **origem** (adquirente, gateway ou parceiro) envia um **lote de liquidações** — o que foi efetivamente pago.
+2. O sistema interno possui **lançamentos internos** — o que se esperava receber de cada transação.
+3. Cada origem tem um **contrato** que define comissão, tarifa, prazo de liquidação e tolerâncias.
+4. A **conciliação** é executada para uma **data de referência** e classifica cada item.
+5. Toda mudança de estado gera um **evento de auditoria** encadeado por hash.
+
+---
+
+## A. Dinheiro e cálculo
+
+### RN-01 — Somente `Decimal`, nunca `float`
+- Todo valor monetário, taxa ou percentual é `decimal.Decimal`.
+- `Decimal` é sempre construído a partir de `str` ou `int` — nunca de `float` (`Decimal("0.10")`, nunca `Decimal(0.1)`).
+- Na borda: a API rejeita números JSON com tipo float para campos monetários (Pydantic em modo strict; valores trafegam como string), o CSV é lido como texto e o banco usa `NUMERIC`.
+- Valores monetários de entrada com **mais de 2 casas decimais são rejeitados** — nunca arredondados silenciosamente.
+
+### RN-02 — Value Object `Money`
+- Valores monetários são representados por `Money(amount: Decimal, currency: str)`, imutável.
+- `currency` segue ISO 4217 (ex.: `BRL`).
+- Operações entre moedas diferentes lançam `CurrencyMismatchError`. Não há conversão de moedas no MVP.
+
+### RN-03 — Arredondamento bancário em pontos definidos
+- Modo de arredondamento: **`ROUND_HALF_EVEN`** (arredondamento bancário: em caso de empate exato, arredonda para o dígito par mais próximo).
+  - Exemplos: `0,125 → 0,12`; `0,135 → 0,14`; `0,1251 → 0,13`.
+  - Motivo: elimina o viés sistemático para cima do `ROUND_HALF_UP` em grandes volumes de transações (ver [ADR-0002](adr/0002-decimal-e-arredondamento.md)).
+- Precisão monetária final: **2 casas decimais**.
+- Arredondamento ocorre **somente** nos pontos definidos pela RN-04. Cálculos intermediários mantêm precisão total.
+- É proibido arredondar implicitamente (ex.: via `round()` built-in, formatação de string ou conversão de tipo).
+
+### RN-04 — Valor líquido esperado
+Para cada lançamento interno, com o contrato vigente na **data da transação**:
+
+```
+comissao        = arredondar(valor_bruto × taxa_percentual)      # RN-03
+valor_liquido   = valor_bruto − comissao − tarifa_fixa
+```
+
+- `taxa_percentual` é uma fração decimal (ex.: `0.0199` = 1,99%), com até 6 casas decimais e `0 ≤ taxa < 1`.
+- `tarifa_fixa ≥ 0`, em `Money` da mesma moeda do contrato.
+- Se `valor_liquido ≤ 0`, o cálculo falha com erro de domínio explícito (`NonPositiveNetAmountError`).
+
+### RN-05 — Comparação de valores
+- A comparação entre valor líquido recebido e esperado é **exata** por padrão.
+- O contrato pode definir `tolerancia_valor` (`Money`, padrão `0,00`). Valores são considerados iguais se `|recebido − esperado| ≤ tolerancia_valor`.
+- Compara-se o **valor líquido**. O valor bruto informado pela origem, se houver, é armazenado apenas como informação.
+
+### RN-06 — Contrato vigente
+- Cada contrato pertence a uma origem e tem vigência `[valido_de, valido_ate]` (`valido_ate` opcional = vigente indefinidamente).
+- Para uma data de transação deve existir **exatamente um** contrato vigente da origem. Nenhum ou mais de um gera erro de domínio (`ContractNotFoundError` / `AmbiguousContractError`); o item não é conciliado automaticamente.
+
+---
+
+## B. Correspondência e status
+
+### RN-10 — Chave de correspondência
+- Liquidação e lançamento interno se correspondem pela chave **`(origem, id_transacao)`**.
+- Não há correspondência aproximada (fuzzy) no MVP.
+- Cada liquidação também possui um **`id_liquidacao`** (identificador da linha no extrato da origem), distinto de `id_transacao`. É ele que permite detectar cobrança em duplicidade (RN-14) sem violar a unicidade de registros (RN-21).
+
+### RN-11 — `CONCILIADO`
+Um par é `CONCILIADO` quando **todas** as condições valem:
+1. Existe exatamente **uma** liquidação e **um** lançamento interno para a chave (relação 1:1);
+2. A moeda é igual;
+3. O valor líquido recebido é igual ao esperado (RN-04 e RN-05);
+4. A data de liquidação está dentro da janela `[data_prevista − tolerancia_dias, data_prevista + tolerancia_dias]` (RN-17).
+
+### RN-12 — `DIVERGENTE`
+Um item é `DIVERGENTE` quando:
+- existe par 1:1, mas a moeda difere (`MOEDA`), o valor difere (`VALOR`) e/ou a data está fora da janela (`PRAZO`); **ou**
+- é órfão e a janela de espera expirou (RN-13): `ORFAO_INTERNO` (lançamento sem liquidação) ou `ORFAO_EXTERNO` (liquidação sem lançamento).
+
+**Todos** os tipos de divergência encontrados são registrados, não apenas o primeiro.
+
+### RN-13 — `PENDENTE`
+Um item sem contraparte permanece `PENDENTE` enquanto sua janela de espera não expirou:
+- Lançamento interno órfão: `data_referencia ≤ data_prevista + tolerancia_dias`.
+- Liquidação órfã: `data_referencia ≤ data_liquidacao + tolerancia_dias`.
+
+Expirada a janela, o item passa a `DIVERGENTE` (RN-12).
+
+### RN-14 — `DUPLICADO` (política conservadora)
+- Se existe **mais de uma liquidação** (diferentes `id_liquidacao`) com a mesma chave `(origem, id_transacao)`, **todo o grupo** — todas essas liquidações e o lançamento interno correspondente, se existir — é marcado `DUPLICADO`, com divergência `DUPLICIDADE`.
+- **Nenhum** item do grupo é conciliado automaticamente. A saída de `DUPLICADO` exige resolução manual registrada (RN-30), com motivo e autor.
+- Motivo: em auditoria, conciliar automaticamente "a primeira" de duas cobranças mascararia a cobrança indevida.
+
+### RN-15 — Precedência de status
+A classificação de cada chave é avaliada na ordem fixa:
+
+```
+DUPLICADO  >  DIVERGENTE  >  PENDENTE  >  CONCILIADO
+```
+
+O primeiro status cujas condições forem satisfeitas é o resultado.
+
+### RN-16 — Determinismo
+- As mesmas entradas, com o mesmo contrato e a mesma `data_referencia`, produzem **sempre** o mesmo resultado.
+- O domínio nunca consulta o relógio do sistema (`datetime.now()`, `date.today()`); o tempo é injetado por uma porta `Clock` ou recebido como parâmetro.
+- A ordem dos resultados é estável (ordenada pela chave).
+
+### RN-17 — Prazos em dias corridos, com calendário abstraído
+- `data_prevista = data_transacao + prazo_liquidacao_dias` (D+N), definido no contrato.
+- No MVP, prazos e tolerâncias são contados em **dias corridos**.
+- Todo cálculo de data passa por uma porta `SettlementCalendar` (ex.: `add_days`, `days_between`). A implementação do MVP é `CalendarDaysCalendar`. Uma futura `BusinessDaysCalendar` (dias úteis com feriados) poderá ser adicionada sem alterar o motor de conciliação.
+
+---
+
+## C. Idempotência
+
+### RN-20 — Lote idempotente
+- Cada lote importado é identificado por `SHA-256(origem + conteúdo normalizado)`.
+  - Normalização: codificação UTF-8, quebras de linha `\n`, remoção de espaços nas bordas de cada campo e de linhas vazias finais.
+- Reimportar um lote com o mesmo hash **não cria nenhum registro** e retorna a referência ao lote já existente.
+
+### RN-21 — Unicidade de registros
+- Liquidação: única por `(origem, id_liquidacao)`. Lançamento interno: único por `(origem, id_transacao)`.
+- A unicidade é garantida por constraint no banco, além da validação na aplicação.
+- Registro já existente **com conteúdo idêntico** → ignorado (no-op idempotente).
+- Registro já existente **com conteúdo diferente** → `ConflictingRecordError`; nada é sobrescrito. Se o erro ocorrer em um lote, o lote inteiro é rejeitado (atômico).
+
+### RN-22 — `Idempotency-Key` na API
+- Endpoints que alteram estado aceitam o cabeçalho `Idempotency-Key`.
+- Mesma chave + mesmo corpo → mesma resposta, sem novo efeito.
+- Mesma chave + corpo diferente → `409 Conflict`.
+
+### RN-23 — Reprocessamento da conciliação
+- Executar a conciliação novamente para a mesma `data_referencia` sem novos dados não altera resultados finalizados nem gera eventos de auditoria de transição.
+- Itens ainda `PENDENTE` podem transitar normalmente quando houver novos dados ou a janela expirar.
+
+---
+
+## D. Imutabilidade e auditoria
+
+### RN-30 — Imutabilidade de resultados finalizados
+- São **finalizados** os resultados `CONCILIADO`, `DIVERGENTE` e `DUPLICADO`.
+- Um resultado finalizado nunca é alterado nem removido. Correções ocorrem exclusivamente por um **evento de ajuste, resolução ou estorno**, que:
+  - referencia o resultado original;
+  - exige `motivo` (texto não vazio) e `autor`;
+  - cria um novo resultado; o original permanece preservado e consultável.
+- Transições permitidas:
+
+```
+PENDENTE   ──► CONCILIADO | DIVERGENTE | DUPLICADO        (automática, pelo motor)
+DIVERGENTE ──► CONCILIADO                                  (ajuste manual registrado)
+DUPLICADO  ──► CONCILIADO | DIVERGENTE                     (resolução manual registrada)
+CONCILIADO ──► novo ciclo, a partir de PENDENTE            (estorno manual registrado)
+```
+
+Qualquer outra transição lança `InvalidTransitionError`.
+
+### RN-31 — Evento de auditoria para toda transição
+Toda transição de estado gera um `EventoAuditoria` contendo: identificador, tipo do evento, entidade afetada, estado anterior, estado novo, motivo (obrigatório em ações manuais), autor (`sistema` para o motor), instante em UTC e `correlation_id`.
+
+### RN-32 — Trilha append-only
+- O repositório de auditoria expõe apenas inserção e leitura.
+- No banco, um trigger impede `UPDATE` e `DELETE` na tabela de eventos.
+
+### RN-33 — Hash encadeado (evidência de adulteração)
+- Cada evento armazena `hash_anterior` e `hash` = `SHA-256(hash_anterior + JSON canônico do evento)`.
+  - JSON canônico: chaves ordenadas, sem espaços, UTF-8, `Decimal` serializado como string, datas em ISO 8601 UTC.
+- O primeiro evento usa `hash_anterior` = 64 caracteres `0`.
+- A cadeia é única e a inserção é serializada (bloqueio no banco) para garantir a ordem.
+- Existe um caso de uso de **verificação da cadeia** que recalcula os hashes e aponta o primeiro evento inconsistente.
+- O encadeamento não pode bloquear nem atrasar a lógica do motor de conciliação: o motor é puro; o hash é calculado na camada de aplicação, na mesma transação da persistência.
+
+### RN-34 — Sem exclusão física
+Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) é excluído fisicamente.
+
+---
+
+## E. Validação e erros
+
+### RN-40 — Datas e horas
+- Instantes (`datetime`) são sempre timezone-aware e armazenados em UTC. `datetime` sem fuso (naive) é rejeitado.
+- Datas de negócio (data da transação, data de liquidação, data de referência) são `date`.
+
+### RN-41 — Validação de entrada
+- No MVP, valores brutos e líquidos de entrada devem ser `> 0` (chargebacks e valores negativos estão fora do escopo).
+- Campos desconhecidos são rejeitados (`extra="forbid"`).
+- Campos obrigatórios ausentes ou vazios geram erro com indicação do campo e, no CSV, da linha.
+- Arquivos de importação têm tamanho máximo configurável; arquivos maiores são rejeitados antes do processamento.
+
+### RN-42 — Erros tipados
+- O domínio lança exceções próprias, derivadas de uma base `DomainError`.
+- A API converte erros para o formato **RFC 9457 (Problem Details)**, sem expor stack trace nem detalhes internos.
+- É proibido `except Exception` genérico que engula o erro; capturas amplas só são permitidas na borda da API para logar e responder `500`.
+
+### RN-43 — Exportação segura de CSV
+- Células exportadas que comecem com `=`, `+`, `-`, `@`, tabulação ou retorno de carro são prefixadas com `'` (proteção contra CSV injection).
+
+---
+
+## Fora do escopo do MVP
+
+Correspondência aproximada (fuzzy), conversão de moedas, chargebacks e valores negativos, calendário de dias úteis (apenas a abstração existe — RN-17), frontend e autenticação complexa.

@@ -1,0 +1,32 @@
+# Glossário de Domínio
+
+Documentação em PT-BR; código em inglês. Esta tabela é a referência oficial de tradução.
+Os **valores dos status** permanecem em português também no código.
+
+| Termo (PT-BR) | Identificador no código | Definição |
+|---|---|---|
+| Origem | `source` | Adquirente, gateway ou parceiro que liquida as transações. |
+| Contrato | `Contract` | Condições comerciais de uma origem: taxa, tarifa fixa, prazo, tolerâncias e vigência (RN-04, RN-06). |
+| Taxa percentual / comissão | `fee_rate` / `fee` | Fração cobrada sobre o valor bruto (ex.: `0.0199`). |
+| Tarifa fixa | `fixed_fee` | Valor fixo descontado por transação. |
+| Prazo de liquidação (D+N) | `settlement_days` | Dias entre a transação e a liquidação prevista (RN-17). |
+| Tolerância de valor | `amount_tolerance` | Diferença máxima aceita entre líquido recebido e esperado (RN-05). |
+| Tolerância de dias | `date_tolerance_days` | Janela em dias corridos em torno da data prevista (RN-11, RN-13). |
+| Lançamento interno | `LedgerEntry` | Registro interno do que se espera receber por uma transação. |
+| Liquidação | `Settlement` | Pagamento efetivamente informado pela origem. |
+| Identificador da transação | `transaction_id` | Chave de correspondência, junto com a origem (RN-10). |
+| Identificador da liquidação | `settlement_id` | Identificador da linha no extrato da origem (RN-10, RN-21). |
+| Lote | `Batch` | Conjunto de registros importados de uma vez, identificado por hash (RN-20). |
+| Valor bruto | `gross_amount` | Valor da transação antes de descontos. |
+| Valor líquido | `net_amount` | Valor após comissão e tarifa (RN-04). |
+| Data prevista | `expected_date` | `data_transacao + D+N` (RN-17). |
+| Data de referência | `reference_date` | Data "de corte" para a qual a conciliação é avaliada (RN-13, RN-16). |
+| Conciliação (resultado) | `ReconciliationResult` | Classificação de uma chave em um dos status. |
+| Status | `ReconciliationStatus` | `CONCILIADO`, `DIVERGENTE`, `PENDENTE`, `DUPLICADO`. |
+| Tipo de divergência | `DiscrepancyType` | `VALOR`, `PRAZO`, `MOEDA`, `ORFAO_INTERNO`, `ORFAO_EXTERNO`, `DUPLICIDADE`. |
+| Órfão | `orphan` | Item sem contraparte do outro lado. |
+| Ajuste / Resolução / Estorno | `Adjustment` / `Resolution` / `Reversal` | Ações manuais registradas que geram novo resultado (RN-30). |
+| Evento de auditoria | `AuditEvent` | Registro imutável de uma transição (RN-31 a RN-33). |
+| Hash encadeado | `previous_hash` / `hash` | Encadeamento SHA-256 entre eventos (RN-33). |
+| Calendário de liquidação | `SettlementCalendar` | Porta para cálculo de datas; MVP em dias corridos (RN-17). |
+| Relógio | `Clock` | Porta que fornece o instante atual, injetada (RN-16). |
