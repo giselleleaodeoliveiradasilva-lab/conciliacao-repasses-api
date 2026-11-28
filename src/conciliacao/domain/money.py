@@ -10,12 +10,12 @@ from decimal import (
     Context,
     Decimal,
     DivisionByZero,
-    Inexact,
     InvalidOperation,
     Overflow,
 )
 from typing import cast
 
+from conciliacao.domain._decimal_context import EXACT_CONTEXT
 from conciliacao.domain.errors import (
     CurrencyMismatchError,
     InvalidAmountError,
@@ -30,17 +30,8 @@ _MONEY_EXPONENT = -2
 # ISO 4217 alphabetic code: exactly three uppercase ASCII letters (format check only).
 _ISO_4217_PATTERN = re.compile(r"[A-Z]{3}")
 
-# Private context so results never depend on the (mutable, thread-local) global context
-# and its default 28-digit precision. With maximum precision, additions and subtractions of
-# finite values are exact; `Inexact` is trapped anyway so that no implicit rounding can ever
-# happen silently (RN-03). Explicit rounding only happens in `round_half_even`.
-_EXACT_CONTEXT = Context(
-    prec=MAX_PREC,
-    rounding=ROUND_HALF_EVEN,
-    Emax=MAX_EMAX,
-    Emin=MIN_EMIN,
-    traps=[InvalidOperation, DivisionByZero, Overflow, Inexact],
-)
+# Same precision as `EXACT_CONTEXT`, but `Inexact` is not trapped: used only by the explicit
+# rounding point `round_half_even` (RN-03).
 _ROUNDING_CONTEXT = Context(
     prec=MAX_PREC,
     rounding=ROUND_HALF_EVEN,
@@ -129,7 +120,7 @@ class Money:
                 f"currency must be an ISO 4217 code (3 uppercase letters), got {self.currency!r}"
             )
         # Exact: the exponent check above guarantees no digit is discarded (Inexact trapped).
-        object.__setattr__(self, "amount", _quantize_to_cents(amount, _EXACT_CONTEXT))
+        object.__setattr__(self, "amount", _quantize_to_cents(amount, EXACT_CONTEXT))
 
     def _check_same_currency(self, other: "Money") -> None:
         if self.currency != other.currency:
@@ -141,13 +132,13 @@ class Money:
         if not isinstance(other, Money):
             return NotImplemented
         self._check_same_currency(other)
-        return Money(_EXACT_CONTEXT.add(self.amount, other.amount), self.currency)
+        return Money(EXACT_CONTEXT.add(self.amount, other.amount), self.currency)
 
     def __sub__(self, other: object) -> "Money":
         if not isinstance(other, Money):
             return NotImplemented
         self._check_same_currency(other)
-        return Money(_EXACT_CONTEXT.subtract(self.amount, other.amount), self.currency)
+        return Money(EXACT_CONTEXT.subtract(self.amount, other.amount), self.currency)
 
     def __lt__(self, other: object) -> bool:
         if not isinstance(other, Money):

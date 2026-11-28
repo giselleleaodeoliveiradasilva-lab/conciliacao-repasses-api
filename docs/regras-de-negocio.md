@@ -28,7 +28,7 @@ Termos em negrito estão definidos no [Glossário](glossario.md).
 - `Decimal` é sempre construído a partir de `str` ou `int` — nunca de `float` (`Decimal("0.10")`, nunca `Decimal(0.1)`).
 - Na borda: a API rejeita números JSON com tipo float para campos monetários (Pydantic em modo strict; valores trafegam como string), o CSV é lido como texto e o banco usa `NUMERIC`.
 - Valores monetários de entrada com **mais de 2 casas decimais são rejeitados** — nunca arredondados silenciosamente.
-  - Conta-se as casas **representadas**, não apenas as significativas: `10.250` é rejeitado mesmo valendo `10,25`.
+  - Contam-se as casas **representadas**, não apenas as significativas: `10.250` é rejeitado mesmo valendo `10,25`.
   - Notação exponencial é aceita se o expoente resultar em no máximo 2 casas (`1.0E+2` → `100,00`; `1E-3` é rejeitado).
   - `Money` não tem teto de magnitude; o limite de armazenamento é definido na persistência (ver RN-41).
 
@@ -55,6 +55,7 @@ valor_liquido   = valor_bruto − comissao − tarifa_fixa
 ```
 
 - `taxa_percentual` é uma fração decimal (ex.: `0.0199` = 1,99%), com até 6 casas decimais e `0 ≤ taxa < 1`.
+  - Contam-se as casas **representadas**, não apenas as significativas: `0.0199000` (7 casas) é rejeitada mesmo valendo `0,0199`; taxas com mais de 6 casas são rejeitadas, nunca arredondadas.
 - `tarifa_fixa ≥ 0`, em `Money` da mesma moeda do contrato.
 - Se `valor_liquido ≤ 0`, o cálculo falha com erro de domínio explícito (`NonPositiveNetAmountError`).
 

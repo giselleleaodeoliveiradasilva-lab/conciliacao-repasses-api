@@ -7,13 +7,14 @@ Os **valores dos status** permanecem em português também no código.
 |---|---|---|
 | Valor monetário | `Money` | Value object imutável `(amount: Decimal, currency: str)`, sempre com 2 casas decimais (RN-01, RN-02). |
 | Moeda | `currency` | Código alfabético ISO 4217 de 3 letras maiúsculas (ex.: `BRL`) (RN-02). |
-| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`) (RN-42). |
+| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`, `InvalidContractError`, `InvalidFeeRateError`, `NonPositiveNetAmountError`, `ContractNotFoundError`, `AmbiguousContractError`) (RN-42). |
 | Origem | `source` | Adquirente, gateway ou parceiro que liquida as transações. |
 | Contrato | `Contract` | Condições comerciais de uma origem: taxa, tarifa fixa, prazo, tolerâncias e vigência (RN-04, RN-06). |
 | Taxa percentual / comissão | `fee_rate` / `fee` | Fração cobrada sobre o valor bruto (ex.: `0.0199`). |
 | Tarifa fixa | `fixed_fee` | Valor fixo descontado por transação. |
 | Prazo de liquidação (D+N) | `settlement_days` | Dias entre a transação e a liquidação prevista (RN-17). |
 | Tolerância de valor | `amount_tolerance` | Diferença máxima aceita entre líquido recebido e esperado (RN-05). |
+| Vigência (início / fim) | `valid_from` / `valid_until` | Período `[valid_from, valid_until]` do contrato, inclusivo nos dois extremos; `valid_until` ausente = vigente indefinidamente (RN-06). |
 | Tolerância de dias | `date_tolerance_days` | Janela em dias corridos em torno da data prevista (RN-11, RN-13). |
 | Lançamento interno | `LedgerEntry` | Registro interno do que se espera receber por uma transação. |
 | Liquidação | `Settlement` | Pagamento efetivamente informado pela origem. |

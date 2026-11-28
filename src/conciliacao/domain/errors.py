@@ -18,3 +18,23 @@ class InvalidCurrencyError(DomainError):
 
 class CurrencyMismatchError(DomainError):
     """Operation attempted between `Money` values of different currencies (RN-02)."""
+
+
+class InvalidContractError(DomainError):
+    """Contract terms are invalid, e.g. negative fixed fee or tolerance (RN-04, RN-05)."""
+
+
+class InvalidFeeRateError(InvalidContractError):
+    """Fee rate is not a finite `Decimal` with up to 6 places and ``0 <= rate < 1`` (RN-04)."""
+
+
+class NonPositiveNetAmountError(DomainError):
+    """Expected net amount computed by RN-04 is zero or negative."""
+
+
+class ContractNotFoundError(DomainError):
+    """No contract of the source is active on the transaction date (RN-06)."""
+
+
+class AmbiguousContractError(DomainError):
+    """More than one contract of the source is active on the transaction date (RN-06)."""
