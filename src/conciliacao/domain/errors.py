@@ -38,3 +38,36 @@ class ContractNotFoundError(DomainError):
 
 class AmbiguousContractError(DomainError):
     """More than one contract of the source is active on the transaction date (RN-06)."""
+
+
+class InvalidLedgerEntryError(DomainError):
+    """Ledger entry fields are invalid, e.g. empty `transaction_id` (RN-40, RN-41)."""
+
+
+class InvalidSettlementError(DomainError):
+    """Settlement fields are invalid, e.g. empty `settlement_id` (RN-40, RN-41)."""
+
+
+class DuplicateLedgerEntryError(DomainError):
+    """More than one ledger entry shares the match key ``(source, transaction_id)`` (RN-10).
+
+    A ledger entry is unique by that key (RN-21), so the match cannot be built.
+    """
+
+
+class DuplicateSettlementError(DomainError):
+    """A `settlement_id` repeats within the same match key ``(source, transaction_id)``.
+
+    Defensive check of `match_by_key` (RN-21): repeated rows of the same settlement are not
+    a duplicate charge (RN-14), so the match cannot be built. Global uniqueness by
+    ``(source, settlement_id)`` is not checked by the engine: per RN-21 it is the
+    responsibility of the application, of batch idempotency (RN-20) and of the database
+    constraint.
+    """
+
+
+class DateOutOfRangeError(DomainError):
+    """A date computation falls outside the range supported by `date` (RN-17, RN-42).
+
+    E.g. adding a huge settlement term; the underlying `OverflowError` is chained.
+    """

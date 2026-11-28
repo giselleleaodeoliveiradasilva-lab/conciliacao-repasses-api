@@ -1,4 +1,4 @@
-"""`Contract` entity, expected net amount and contract selection (RN-04, RN-05, RN-06)."""
+"""`Contract` entity, expected net amount and contract selection (RN-04 to RN-06, RN-17)."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import cast
 
 from conciliacao.domain._decimal_context import EXACT_CONTEXT
+from conciliacao.domain._validation import require_non_blank_str, require_plain_date
 from conciliacao.domain.errors import (
     AmbiguousContractError,
     ContractNotFoundError,
@@ -27,18 +28,10 @@ _ONE = Decimal("1")
 _DEFAULT_TOLERANCE = Money(_ZERO, "XXX")
 
 
-def _validate_source(source: object) -> None:
-    """Raise `InvalidContractError` if `source` is not a non-blank `str` (RN-41)."""
-    # Whitespace-only counts as empty: import normalization strips field edges (RN-20).
-    if not isinstance(source, str) or not source.strip():
-        raise InvalidContractError(f"source must be a non-empty str, got {source!r}")
-
-
 def _validate_dates(valid_from: object, valid_until: object) -> None:
     """Raise `InvalidContractError` unless the validity bounds are plain `date` (RN-40)."""
+    require_plain_date("valid_from", valid_from, InvalidContractError)
     # `type(...) is date` because `datetime` is a subclass of `date`.
-    if type(valid_from) is not date:
-        raise InvalidContractError(f"valid_from must be a date, got {type(valid_from).__name__}")
     if valid_until is not None and type(valid_until) is not date:
         raise InvalidContractError(
             f"valid_until must be a date or None, got {type(valid_until).__name__}"
@@ -61,6 +54,15 @@ def _validate_fee_rate(fee_rate: object) -> None:
         raise InvalidFeeRateError(f"fee_rate must satisfy 0 <= fee_rate < 1, got {fee_rate}")
 
 
+def _validate_day_count(name: str, value: object) -> None:
+    """Raise `InvalidContractError` unless `value` is an `int` ``>= 0`` (RN-17)."""
+    # `type(...) is int` rejects `bool` (a subclass of `int`): `True` is not "1 day".
+    if type(value) is not int:
+        raise InvalidContractError(f"{name} must be an int, got {type(value).__name__}")
+    if value < 0:
+        raise InvalidContractError(f"{name} must be >= 0, got {value}")
+
+
 def _validate_contract_money(name: str, value: object, currency: str) -> None:
     """Raise unless `value` is non-negative `Money` in the contract currency."""
     if not isinstance(value, Money):
@@ -75,7 +77,7 @@ def _validate_contract_money(name: str, value: object, currency: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Contract:
-    """Immutable commercial terms of a source for a validity period (RN-04, RN-05, RN-06).
+    """Immutable commercial terms of a source for a validity period (RN-04 to RN-06, RN-17).
 
     Attributes:
         source: Source (acquirer, gateway or partner) the contract belongs to.
@@ -83,18 +85,22 @@ class Contract:
         fee_rate: Fraction charged on the gross amount (``Decimal``, up to 6 places,
             ``0 <= fee_rate < 1``).
         fixed_fee: Fixed amount deducted per transaction (``>= 0``).
+        settlement_days: Settlement term N of D+N, in calendar days (``int >= 0``, RN-17).
+        date_tolerance_days: Window in calendar days around the expected date
+            (``int >= 0``, RN-11, RN-13, RN-17).
         valid_from: First day of validity (inclusive).
         valid_until: Last day of validity (inclusive); ``None`` means indefinitely valid.
         amount_tolerance: Maximum accepted difference between received and expected net
             amounts (``>= 0``). Defaults to ``0.00`` in the contract currency (RN-05).
 
     Raises:
-        InvalidContractError: If `source` is empty, blank or not a `str` (RN-41), or the
-            validity bounds are not plain `date` values (`datetime` is rejected, RN-40).
+        InvalidContractError: If `source` is empty, blank or not a `str` (RN-41); the
+            validity bounds are not plain `date` values (`datetime` is rejected, RN-40);
+            `fixed_fee` or `amount_tolerance` is not `Money` or is negative; or
+            `settlement_days` or `date_tolerance_days` is not an `int` (`bool` is
+            rejected) or is negative (RN-17).
         InvalidCurrencyError: If `currency` is not a three-letter uppercase ISO 4217 code.
         InvalidFeeRateError: If `fee_rate` violates RN-04.
-        InvalidContractError: If `fixed_fee` or `amount_tolerance` is not `Money` or is
-            negative.
         CurrencyMismatchError: If `fixed_fee` or `amount_tolerance` is in another currency.
     """
 
@@ -102,16 +108,20 @@ class Contract:
     currency: str
     fee_rate: Decimal
     fixed_fee: Money
+    settlement_days: int
+    date_tolerance_days: int
     valid_from: date
     valid_until: date | None
     amount_tolerance: Money = _DEFAULT_TOLERANCE
 
     def __post_init__(self) -> None:
-        _validate_source(self.source)
+        require_non_blank_str("source", self.source, InvalidContractError)
         # Building the zero amount also validates the currency format (RN-02).
         zero = Money(_ZERO, self.currency)
         _validate_fee_rate(self.fee_rate)
         _validate_contract_money("fixed_fee", self.fixed_fee, self.currency)
+        _validate_day_count("settlement_days", self.settlement_days)
+        _validate_day_count("date_tolerance_days", self.date_tolerance_days)
         _validate_dates(self.valid_from, self.valid_until)
         if self.amount_tolerance is _DEFAULT_TOLERANCE:
             # Normalized so that the default and an explicit 0.00 are the same contract.

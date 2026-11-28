@@ -21,8 +21,20 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - Seleção do contrato vigente `select_active_contract` por origem e data da transação: `ContractNotFoundError` / `AmbiguousContractError` (RN-06).
 - Erros de domínio `InvalidContractError`, `InvalidFeeRateError`, `NonPositiveNetAmountError`, `ContractNotFoundError` e `AmbiguousContractError` (RN-42); builder de testes `make_contract`.
 - `Contract` rejeita `source` vazio, só com espaços em branco ou não-`str` (RN-41) e vigência que não seja `date` puro, incluindo `datetime` (RN-40), com `InvalidContractError`.
+- Porta `SettlementCalendar` (Protocol, no domínio) com `add_days` e `days_between` (sinal `fim − início`) e implementação `CalendarDaysCalendar` em dias corridos; `expected_date` calcula `data_transacao + settlement_days` sempre via calendário (RN-17).
+- `Contract` ganha `settlement_days` e `date_tolerance_days` obrigatórios: `int ≥ 0`, rejeitando `bool`, outros tipos e negativos com `InvalidContractError` (RN-17).
+- Entidades imutáveis `LedgerEntry` e `Settlement` (`conciliacao.domain.entities`): campos obrigatórios não vazios (RN-41), datas de negócio `date` puro (RN-40), valores `Money` e `gross_amount` da liquidação opcional e apenas informativo (RN-05). A validação `> 0` permanece na borda (RN-41).
+- Correspondência exata `match_by_key` por `(source, transaction_id)` (`conciliacao.domain.matching`): grupos `MatchGroup` com formato `MatchShape` (`PAIR`, `LEDGER_ONLY`, `SETTLEMENT_ONLY`, `MULTIPLE_SETTLEMENTS`), ordenados pela chave e com liquidações ordenadas por `settlement_id`, sem atribuir status (RN-10, RN-16).
+- Erros de domínio `InvalidLedgerEntryError`, `InvalidSettlementError`, `DuplicateLedgerEntryError` (dois lançamentos com a mesma chave) e `DuplicateSettlementError` (mesma chave e mesmo `settlement_id`, RN-21) (RN-42); builders `make_ledger_entry` e `make_settlement`; fake `FixedCalendar` em `tests/fakes/`.
+- Erro de domínio `DateOutOfRangeError`: `CalendarDaysCalendar.add_days` (e, portanto, `expected_date`) converte o `OverflowError` de datas fora do intervalo de `date` nesse erro, encadeando a causa (RN-17, RN-42). Não há teto para `settlement_days`.
+- `Settlement` exige que o `gross_amount` informativo, quando presente, esteja na moeda do `net_amount`, senão lança `CurrencyMismatchError` (RN-02, RN-05).
+- ADR-0007: portas consumidas pelo motor puro (como `SettlementCalendar`) ficam no domínio como `typing.Protocol`; portas de I/O e tempo real ficam na aplicação.
 
 ### Alterado
+- `SettlementCalendar` passa a ser porta do domínio, e não da camada de aplicação (`docs/arquitetura.md`), porque o motor puro a recebe como parâmetro (RN-17, ADR-0007).
+- Docstrings de `match_by_key` e `DuplicateSettlementError` explicitam a ordem de saída (comparação de `str` por code point) e que a unicidade global por `(source, settlement_id)` é da aplicação, da idempotência e da constraint (RN-16, RN-21).
+- Validadores de `source` e de data pura extraídos para `conciliacao.domain._validation`, compartilhados por `Contract` e pelas entidades, sem mudança de comportamento.
+- RN-21 e RN-41 esclarecidas: o motor verifica a unicidade de liquidação apenas dentro da chave (a global é da aplicação, idempotência e constraint); `> 0` é validado na borda (API/importação), não nas entidades.
 - RN-04 esclarecida: na `taxa_percentual` contam as casas representadas (`0.0199000` é rejeitada).
 - Contexto `decimal` exato centralizado em `conciliacao.domain._decimal_context` (usado por `Money` e pelo cálculo da comissão), sem mudança de comportamento.
 - RN-01, RN-02 e RN-41 esclarecidas: casas representadas contam (`10.250` rejeitado), moeda validada por formato `^[A-Z]{3}$`, `==` entre moedas retorna `False`, `> 0` fica na borda, limite `NUMERIC(18,2)` na persistência.

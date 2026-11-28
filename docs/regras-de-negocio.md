@@ -134,6 +134,7 @@ O primeiro status cujas condições forem satisfeitas é o resultado.
 ### RN-21 — Unicidade de registros
 - Liquidação: única por `(origem, id_liquidacao)`. Lançamento interno: único por `(origem, id_transacao)`.
 - A unicidade é garantida por constraint no banco, além da validação na aplicação.
+  - O motor de conciliação (domínio puro) não verifica a unicidade global por `(origem, id_liquidacao)`, que é responsabilidade da aplicação, da idempotência (RN-20) e da constraint. Defensivamente, ele rejeita `id_liquidacao` repetido dentro da mesma chave `(origem, id_transacao)` (`DuplicateSettlementError`) e lançamento interno repetido por chave (`DuplicateLedgerEntryError`).
 - Registro já existente **com conteúdo idêntico** → ignorado (no-op idempotente).
 - Registro já existente **com conteúdo diferente** → `ConflictingRecordError`; nada é sobrescrito. Se o erro ocorrer em um lote, o lote inteiro é rejeitado (atômico).
 
@@ -194,7 +195,7 @@ Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) 
 - Datas de negócio (data da transação, data de liquidação, data de referência) são `date`.
 
 ### RN-41 — Validação de entrada
-- No MVP, valores brutos e líquidos de entrada devem ser `> 0` (chargebacks e valores negativos estão fora do escopo). Essa validação é da borda/entidades, não de `Money`, que aceita zero e negativos (necessários para diferenças da RN-05).
+- No MVP, valores brutos e líquidos de entrada devem ser `> 0` (chargebacks e valores negativos estão fora do escopo). Essa validação é da borda (API/importação), não das entidades de domínio nem de `Money`, que aceita zero e negativos (necessários para diferenças da RN-05).
 - Limite de armazenamento: valores monetários são persistidos como `NUMERIC(18,2)` e taxas como `NUMERIC(9,6)` ([ADR-0002](adr/0002-decimal-e-arredondamento.md)), ou seja, até 16 dígitos inteiros; valores acima disso são rejeitados na borda/persistência com erro explícito, nunca truncados.
 - Campos desconhecidos são rejeitados (`extra="forbid"`).
 - Campos obrigatórios ausentes ou vazios geram erro com indicação do campo e, no CSV, da linha.

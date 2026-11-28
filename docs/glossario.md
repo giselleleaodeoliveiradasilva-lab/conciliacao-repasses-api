@@ -7,7 +7,7 @@ Os **valores dos status** permanecem em português também no código.
 |---|---|---|
 | Valor monetário | `Money` | Value object imutável `(amount: Decimal, currency: str)`, sempre com 2 casas decimais (RN-01, RN-02). |
 | Moeda | `currency` | Código alfabético ISO 4217 de 3 letras maiúsculas (ex.: `BRL`) (RN-02). |
-| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`, `InvalidContractError`, `InvalidFeeRateError`, `NonPositiveNetAmountError`, `ContractNotFoundError`, `AmbiguousContractError`) (RN-42). |
+| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`, `InvalidContractError`, `InvalidFeeRateError`, `NonPositiveNetAmountError`, `ContractNotFoundError`, `AmbiguousContractError`, `InvalidLedgerEntryError`, `InvalidSettlementError`, `DuplicateLedgerEntryError`, `DuplicateSettlementError`, `DateOutOfRangeError`) (RN-42). |
 | Origem | `source` | Adquirente, gateway ou parceiro que liquida as transações. |
 | Contrato | `Contract` | Condições comerciais de uma origem: taxa, tarifa fixa, prazo, tolerâncias e vigência (RN-04, RN-06). |
 | Taxa percentual / comissão | `fee_rate` / `fee` | Fração cobrada sobre o valor bruto (ex.: `0.0199`). |
@@ -20,6 +20,9 @@ Os **valores dos status** permanecem em português também no código.
 | Liquidação | `Settlement` | Pagamento efetivamente informado pela origem. |
 | Identificador da transação | `transaction_id` | Chave de correspondência, junto com a origem (RN-10). |
 | Identificador da liquidação | `settlement_id` | Identificador da linha no extrato da origem (RN-10, RN-21). |
+| Chave de correspondência | `MatchKey` | Par `(source, transaction_id)`, ordenado campo a campo por comparação simples de `str` (RN-10, RN-16). |
+| Grupo de correspondência | `MatchGroup` | Lançamento interno (ou nenhum) e liquidações que compartilham uma `MatchKey`; ainda sem status (RN-10). |
+| Formato do grupo | `MatchShape` | `PAIR` (1:1), `LEDGER_ONLY` (lançamento sem liquidação), `SETTLEMENT_ONLY` (liquidação sem lançamento), `MULTIPLE_SETTLEMENTS` (mais de um `settlement_id`, com ou sem lançamento). Não é status (RN-10, RN-14). |
 | Lote | `Batch` | Conjunto de registros importados de uma vez, identificado por hash (RN-20). |
 | Valor bruto | `gross_amount` | Valor da transação antes de descontos. |
 | Valor líquido | `net_amount` | Valor após comissão e tarifa (RN-04). |
@@ -32,5 +35,7 @@ Os **valores dos status** permanecem em português também no código.
 | Ajuste / Resolução / Estorno | `Adjustment` / `Resolution` / `Reversal` | Ações manuais registradas que geram novo resultado (RN-30). |
 | Evento de auditoria | `AuditEvent` | Registro imutável de uma transição (RN-31 a RN-33). |
 | Hash encadeado | `previous_hash` / `hash` | Encadeamento SHA-256 entre eventos (RN-33). |
-| Calendário de liquidação | `SettlementCalendar` | Porta para cálculo de datas; MVP em dias corridos (RN-17). |
+| Calendário de liquidação | `SettlementCalendar` | Porta para cálculo de datas (`add_days`, `days_between`; `days_between(início, fim)` = `fim − início`, negativo se `fim` for anterior) (RN-17). |
+| Calendário em dias corridos | `CalendarDaysCalendar` | Implementação do MVP de `SettlementCalendar`: fins de semana e feriados contam como dias comuns (RN-17). |
+| Data fora do intervalo | `DateOutOfRangeError` | Erro de domínio quando um cálculo de data sai do intervalo suportado por `date` (anos 1 a 9999), por exemplo com prazo absurdo (RN-17, RN-42). |
 | Relógio | `Clock` | Porta que fornece o instante atual, injetada (RN-16). |

@@ -141,6 +141,8 @@ def test_rn02_rn04_rejects_contract_currency_outside_iso_4217_format() -> None:
             currency="brl",
             fee_rate=Decimal("0.0199"),
             fixed_fee=brl("0.50"),
+            settlement_days=2,
+            date_tolerance_days=1,
             valid_from=date(2026, 1, 1),
             valid_until=None,
         )
@@ -661,6 +663,54 @@ def test_rn40_accepts_plain_dates_and_open_ended_validity() -> None:
     # Assert
     assert contract.valid_from == date(2026, 1, 1)
     assert contract.valid_until is None
+
+
+# ================================================================ RN-17 — contract day counts
+
+
+@pytest.mark.parametrize("days", [pytest.param(0, id="zero"), pytest.param(30, id="thirty")])
+def test_rn17_contract_accepts_non_negative_settlement_days(days: int) -> None:
+    # Act
+    contract = make_contract(settlement_days=days)
+    # Assert
+    assert contract.settlement_days == days
+
+
+@pytest.mark.parametrize("days", [pytest.param(0, id="zero"), pytest.param(5, id="five")])
+def test_rn17_contract_accepts_non_negative_date_tolerance_days(days: int) -> None:
+    # Act
+    contract = make_contract(date_tolerance_days=days)
+    # Assert
+    assert contract.date_tolerance_days == days
+
+
+@pytest.mark.parametrize("field", ["settlement_days", "date_tolerance_days"])
+@pytest.mark.parametrize(
+    "days", [pytest.param(-1, id="minus-one"), pytest.param(-30, id="minus-30")]
+)
+def test_rn17_contract_rejects_negative_day_counts(field: str, days: int) -> None:
+    # Arrange
+    overrides: dict[str, Any] = {field: days}
+    # Act / Assert
+    with pytest.raises(InvalidContractError, match=f"{field} must be >= 0"):
+        make_contract(**overrides)
+
+
+@pytest.mark.parametrize("field", ["settlement_days", "date_tolerance_days"])
+@pytest.mark.parametrize(
+    "days",
+    [
+        pytest.param(True, id="bool-true"),
+        pytest.param(False, id="bool-false"),
+        pytest.param(2.0, id="float"),
+        pytest.param(Decimal("2"), id="decimal"),
+        pytest.param("2", id="str"),
+        pytest.param(None, id="none"),
+    ],
+)
+def test_rn17_contract_rejects_day_counts_that_are_not_int(field: str, days: Any) -> None:
+    with pytest.raises(InvalidContractError, match=f"{field} must be an int"):
+        make_contract(**{field: days})
 
 
 # ================================================================ RN-42 — error hierarchy
