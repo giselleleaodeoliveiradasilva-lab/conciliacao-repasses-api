@@ -71,3 +71,12 @@ class DateOutOfRangeError(DomainError):
 
     E.g. adding a huge settlement term; the underlying `OverflowError` is chained.
     """
+
+
+class ConflictingRecordError(DomainError):
+    """A record already exists with the same business key and different content (RN-21).
+
+    Keys: ``(source, transaction_id)`` for ledger entries and ``(source, settlement_id)``
+    for settlements. The stored record is never overwritten; raised inside a unit of work,
+    it makes the whole batch be rolled back. Mapped to HTTP 409 at the API boundary.
+    """

@@ -26,6 +26,8 @@ dev = [
     "mypy>=1.13",
     "import-linter>=2.1",
     "pre-commit>=4.0",
+    "docker>=7.1",
+    "types-docker>=7.1",  # docker SDK ships no py.typed; these stubs replace the mypy override
 ]
 
 [build-system]
@@ -70,11 +72,6 @@ python_version = "3.13"
 strict = true
 files = ["src", "tests", "migrations"]
 plugins = ["pydantic.mypy"]
-
-[[tool.mypy.overrides]]
-# Docker SDK (used only to detect the daemon in tests/integration) ships no type hints.
-module = ["docker", "docker.*"]
-ignore_missing_imports = true
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

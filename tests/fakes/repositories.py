@@ -1,0 +1,82 @@
+"""In-memory repositories with the semantics of the SQLAlchemy ones.
+
+Parity, checked by `tests.contracts.unit_of_work_contract`, covers RN-21 (no-op, conflict,
+nothing overwritten), rollback, the guard against use outside the ``with`` block and the
+insertion read order (RN-16). It does NOT cover database constraints (CHECK, NUMERIC(18,2)
+overflow): those protect boundary validation (RN-41) and are tested only against PostgreSQL.
+
+Records live in insertion-ordered collections handed over by `FakeUnitOfWork`, which keeps
+the committed state and discards uncommitted copies on rollback.
+"""
+
+from conciliacao.domain.contract import Contract
+from conciliacao.domain.entities import LedgerEntry, Settlement
+from conciliacao.domain.errors import ConflictingRecordError
+
+
+def _add_unique[K, E](records: dict[K, E], key: K, record: E, description: str) -> None:
+    """Insert `record` under `key`; no-op if identical, conflict if different (RN-21)."""
+    if key not in records:
+        records[key] = record
+    elif records[key] != record:
+        raise ConflictingRecordError(f"{description} already exists with different content")
+
+
+class _ClosableRepository:
+    """Repository that refuses use after its unit of work block ends, like the SQL one."""
+
+    _closed = False
+
+    def close(self) -> None:
+        self._closed = True
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("repository used outside its with block")
+
+
+class InMemoryLedgerEntryRepository(_ClosableRepository):
+    """`LedgerEntryRepository` keyed by ``(source, transaction_id)``."""
+
+    def __init__(self, records: dict[tuple[str, str], LedgerEntry]) -> None:
+        self.records = records
+
+    def add(self, entry: LedgerEntry) -> None:
+        self._require_open()
+        key = (entry.source, entry.transaction_id)
+        _add_unique(self.records, key, entry, f"ledger entry {key!r}")
+
+    def list_all(self) -> tuple[LedgerEntry, ...]:
+        self._require_open()
+        return tuple(self.records.values())
+
+
+class InMemorySettlementRepository(_ClosableRepository):
+    """`SettlementRepository` keyed by ``(source, settlement_id)``."""
+
+    def __init__(self, records: dict[tuple[str, str], Settlement]) -> None:
+        self.records = records
+
+    def add(self, settlement: Settlement) -> None:
+        self._require_open()
+        key = (settlement.source, settlement.settlement_id)
+        _add_unique(self.records, key, settlement, f"settlement {key!r}")
+
+    def list_all(self) -> tuple[Settlement, ...]:
+        self._require_open()
+        return tuple(self.records.values())
+
+
+class InMemoryContractRepository(_ClosableRepository):
+    """`ContractRepository`: no identity rule, every `add` appends."""
+
+    def __init__(self, records: list[Contract]) -> None:
+        self.records = records
+
+    def add(self, contract: Contract) -> None:
+        self._require_open()
+        self.records.append(contract)
+
+    def list_all(self) -> tuple[Contract, ...]:
+        self._require_open()
+        return tuple(self.records)

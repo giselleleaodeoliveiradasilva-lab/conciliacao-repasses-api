@@ -1,0 +1,88 @@
+"""SQLAlchemy implementation of the `UnitOfWork` port (skill `padrao-api-persistencia` §2)."""
+
+from types import TracebackType
+from typing import Self
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from conciliacao.infrastructure.db.repositories import (
+    SqlAlchemyContractRepository,
+    SqlAlchemyLedgerEntryRepository,
+    SqlAlchemySettlementRepository,
+)
+
+
+class _Transaction:
+    """Session of one ``with`` block and the repositories bound to it."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.ledger_entries = SqlAlchemyLedgerEntryRepository(session)
+        self.settlements = SqlAlchemySettlementRepository(session)
+        self.contracts = SqlAlchemyContractRepository(session)
+
+    def close_repositories(self) -> None:
+        """Make references to the repositories kept after the block fail fast."""
+        self.ledger_entries.close()
+        self.settlements.close()
+        self.contracts.close()
+
+
+class SqlAlchemyUnitOfWork:
+    """One database transaction per ``with`` block, made durable only by `commit()`.
+
+    Each ``with`` opens a new session from the factory. Leaving the block always rolls back
+    what was not committed and closes the session, so a batch interrupted by an exception
+    (e.g. `ConflictingRecordError`, RN-21) leaves nothing written; the exception propagates.
+    Using the unit of work or a repository reference after the block, or entering it again
+    while active (nested ``with``), raises `RuntimeError`.
+    """
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+        self._transaction: _Transaction | None = None
+
+    def _require_transaction(self) -> _Transaction:
+        if self._transaction is None:
+            raise RuntimeError("unit of work used outside its with block")
+        return self._transaction
+
+    @property
+    def ledger_entries(self) -> SqlAlchemyLedgerEntryRepository:
+        """Ledger entries of the current transaction."""
+        return self._require_transaction().ledger_entries
+
+    @property
+    def settlements(self) -> SqlAlchemySettlementRepository:
+        """Settlements of the current transaction."""
+        return self._require_transaction().settlements
+
+    @property
+    def contracts(self) -> SqlAlchemyContractRepository:
+        """Contracts of the current transaction."""
+        return self._require_transaction().contracts
+
+    def __enter__(self) -> Self:
+        if self._transaction is not None:
+            raise RuntimeError("unit of work is already active; nested with is not supported")
+        self._transaction = _Transaction(self._session_factory())
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        transaction = self._require_transaction()
+        self._transaction = None
+        transaction.close_repositories()
+        session = transaction.session
+        try:
+            session.rollback()
+        finally:
+            session.close()
+
+    def commit(self) -> None:
+        """Commit every write done so far in the current transaction."""
+        self._require_transaction().session.commit()

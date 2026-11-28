@@ -7,7 +7,7 @@ Os **valores dos status** permanecem em português também no código.
 |---|---|---|
 | Valor monetário | `Money` | Value object imutável `(amount: Decimal, currency: str)`, sempre com 2 casas decimais (RN-01, RN-02). |
 | Moeda | `currency` | Código alfabético ISO 4217 de 3 letras maiúsculas (ex.: `BRL`) (RN-02). |
-| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`, `InvalidContractError`, `InvalidFeeRateError`, `NonPositiveNetAmountError`, `ContractNotFoundError`, `AmbiguousContractError`, `InvalidLedgerEntryError`, `InvalidSettlementError`, `DuplicateLedgerEntryError`, `DuplicateSettlementError`, `DateOutOfRangeError`) (RN-42). |
+| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`, `InvalidContractError`, `InvalidFeeRateError`, `NonPositiveNetAmountError`, `ContractNotFoundError`, `AmbiguousContractError`, `InvalidLedgerEntryError`, `InvalidSettlementError`, `DuplicateLedgerEntryError`, `DuplicateSettlementError`, `DateOutOfRangeError`, `ConflictingRecordError`) (RN-42). |
 | Origem | `source` | Adquirente, gateway ou parceiro que liquida as transações. |
 | Contrato | `Contract` | Condições comerciais de uma origem: taxa, tarifa fixa, prazo, tolerâncias e vigência (RN-04, RN-06). |
 | Taxa percentual / comissão | `fee_rate` / `fee` | Fração cobrada sobre o valor bruto (ex.: `0.0199`). |
@@ -38,4 +38,8 @@ Os **valores dos status** permanecem em português também no código.
 | Calendário de liquidação | `SettlementCalendar` | Porta para cálculo de datas (`add_days`, `days_between`; `days_between(início, fim)` = `fim − início`, negativo se `fim` for anterior) (RN-17). |
 | Calendário em dias corridos | `CalendarDaysCalendar` | Implementação do MVP de `SettlementCalendar`: fins de semana e feriados contam como dias comuns (RN-17). |
 | Data fora do intervalo | `DateOutOfRangeError` | Erro de domínio quando um cálculo de data sai do intervalo suportado por `date` (anos 1 a 9999), por exemplo com prazo absurdo (RN-17, RN-42). |
+| Registro conflitante | `ConflictingRecordError` | Erro de domínio quando já existe registro com a mesma chave de negócio — `(source, transaction_id)` para lançamentos, `(source, settlement_id)` para liquidações — e conteúdo diferente (igualdade completa da entidade, incluindo o `gross_amount` opcional). Nada é sobrescrito e o lote inteiro é rejeitado; na API, `409` (RN-21, RN-42). |
+| Repositório de lançamentos / de liquidações | `LedgerEntryRepository` / `SettlementRepository` | Portas da aplicação (`typing.Protocol`) com `add` e `list_all`. `add` grava o registro inexistente, ignora o idêntico (no-op) e lança `ConflictingRecordError` para o diferente (RN-21). `list_all` devolve entidades de domínio em ordem de inserção (RN-16). |
+| Repositório de contratos | `ContractRepository` | Porta da aplicação com `add` e `list_all`; não há regra de identidade de contrato, então todo `add` grava. |
+| Unidade de trabalho | `UnitOfWork` | Porta da aplicação: gerenciador de contexto que expõe os três repositórios e `commit()` explícito; sair do `with` sem commit, ou por exceção, desfaz tudo o que não foi confirmado (RN-21). Usá-la (ou a um repositório obtido dela) fora do `with`, ou aninhar `with` na mesma instância, lança `RuntimeError`. |
 | Relógio | `Clock` | Porta que fornece o instante atual, injetada (RN-16). |
