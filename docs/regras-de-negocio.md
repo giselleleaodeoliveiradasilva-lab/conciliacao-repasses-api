@@ -28,11 +28,15 @@ Termos em negrito estão definidos no [Glossário](glossario.md).
 - `Decimal` é sempre construído a partir de `str` ou `int` — nunca de `float` (`Decimal("0.10")`, nunca `Decimal(0.1)`).
 - Na borda: a API rejeita números JSON com tipo float para campos monetários (Pydantic em modo strict; valores trafegam como string), o CSV é lido como texto e o banco usa `NUMERIC`.
 - Valores monetários de entrada com **mais de 2 casas decimais são rejeitados** — nunca arredondados silenciosamente.
+  - Conta-se as casas **representadas**, não apenas as significativas: `10.250` é rejeitado mesmo valendo `10,25`.
+  - Notação exponencial é aceita se o expoente resultar em no máximo 2 casas (`1.0E+2` → `100,00`; `1E-3` é rejeitado).
+  - `Money` não tem teto de magnitude; o limite de armazenamento é definido na persistência (ver RN-41).
 
 ### RN-02 — Value Object `Money`
 - Valores monetários são representados por `Money(amount: Decimal, currency: str)`, imutável.
-- `currency` segue ISO 4217 (ex.: `BRL`).
-- Operações entre moedas diferentes lançam `CurrencyMismatchError`. Não há conversão de moedas no MVP.
+- `currency` segue ISO 4217 (ex.: `BRL`). No MVP valida-se **apenas o formato**: exatamente 3 letras maiúsculas ASCII (`^[A-Z]{3}$`, correspondência integral); não há lista fechada de códigos nem conversão de minúsculas.
+- Operações aritméticas (`+`, `−`) e de ordenação (`<`, `≤`, `>`, `≥`) entre moedas diferentes lançam `CurrencyMismatchError`. Não há conversão de moedas no MVP.
+- Igualdade (`==`) entre moedas diferentes **retorna `False`** em vez de lançar, preservando o contrato de `__eq__`/`__hash__` do Python (uso em conjuntos, dicionários e entidades). Divergência de moeda é tratada explicitamente pela RN-12.
 
 ### RN-03 — Arredondamento bancário em pontos definidos
 - Modo de arredondamento: **`ROUND_HALF_EVEN`** (arredondamento bancário: em caso de empate exato, arredonda para o dígito par mais próximo).
@@ -189,7 +193,8 @@ Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) 
 - Datas de negócio (data da transação, data de liquidação, data de referência) são `date`.
 
 ### RN-41 — Validação de entrada
-- No MVP, valores brutos e líquidos de entrada devem ser `> 0` (chargebacks e valores negativos estão fora do escopo).
+- No MVP, valores brutos e líquidos de entrada devem ser `> 0` (chargebacks e valores negativos estão fora do escopo). Essa validação é da borda/entidades, não de `Money`, que aceita zero e negativos (necessários para diferenças da RN-05).
+- Limite de armazenamento: valores monetários são persistidos como `NUMERIC(18,2)` e taxas como `NUMERIC(9,6)` ([ADR-0002](adr/0002-decimal-e-arredondamento.md)), ou seja, até 16 dígitos inteiros; valores acima disso são rejeitados na borda/persistência com erro explícito, nunca truncados.
 - Campos desconhecidos são rejeitados (`extra="forbid"`).
 - Campos obrigatórios ausentes ou vazios geram erro com indicação do campo e, no CSV, da linha.
 - Arquivos de importação têm tamanho máximo configurável; arquivos maiores são rejeitados antes do processamento.

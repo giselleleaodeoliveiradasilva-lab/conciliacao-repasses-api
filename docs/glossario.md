@@ -5,6 +5,9 @@ Os **valores dos status** permanecem em português também no código.
 
 | Termo (PT-BR) | Identificador no código | Definição |
 |---|---|---|
+| Valor monetário | `Money` | Value object imutável `(amount: Decimal, currency: str)`, sempre com 2 casas decimais (RN-01, RN-02). |
+| Moeda | `currency` | Código alfabético ISO 4217 de 3 letras maiúsculas (ex.: `BRL`) (RN-02). |
+| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`) (RN-42). |
 | Origem | `source` | Adquirente, gateway ou parceiro que liquida as transações. |
 | Contrato | `Contract` | Condições comerciais de uma origem: taxa, tarifa fixa, prazo, tolerâncias e vigência (RN-04, RN-06). |
 | Taxa percentual / comissão | `fee_rate` / `fee` | Fração cobrada sobre o valor bruto (ex.: `0.0199`). |

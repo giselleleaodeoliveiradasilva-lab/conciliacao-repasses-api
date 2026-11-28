@@ -25,6 +25,7 @@ uv run ruff format . && uv run ruff check .
 uv run mypy
 uv run lint-imports           # verifica direção das camadas
 uv run pytest                 # testes + cobertura
+uv run pytest <caminho> --no-cov   # execução parcial local (sem fail_under)
 ```
 
 ## Mapa

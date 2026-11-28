@@ -63,13 +63,14 @@ Pré-requisitos: Python 3.13, [uv](https://docs.astral.sh/uv/) e Docker.
 
 ```bash
 uv sync
-uv run pytest
+uv run pytest                                  # testes + cobertura (falha abaixo de 85%)
+uv run pytest tests/unit/domain --no-cov       # execução parcial local, sem checagem de cobertura
 ```
 
 ## Roadmap
 
 - [x] 1. Regras de negócio, arquitetura, ADRs, skills e agentes
-- [ ] 2. Value object `Money` e tipos de domínio
+- [x] 2. Value object `Money` e tipos de domínio
 - [ ] 3. Motor de conciliação (domínio puro)
 - [ ] 4. Persistência e migrações
 - [ ] 5. Importação CSV idempotente

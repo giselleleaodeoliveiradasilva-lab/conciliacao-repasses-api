@@ -66,9 +66,8 @@ Gere `Decimal` com `st.decimals(places=2, allow_nan=False, allow_infinity=False,
 
 ## 7. Comandos e metas
 ```bash
-uv run pytest                      # tudo
-uv run pytest tests/unit -q        # rápido
-uv run pytest --cov=conciliacao --cov-report=term-missing
+uv run pytest                      # tudo, com cobertura (padrão via addopts)
+uv run pytest tests/unit -q --no-cov   # rápido/parcial: sem --no-cov o fail_under reprova
 ```
 - Cobertura mínima: **domínio ≥ 95%**, projeto ≥ 85%. Cobertura não substitui qualidade de asserção.
 - Testes são determinísticos: sem relógio real, sem rede externa, sem dependência de ordem.

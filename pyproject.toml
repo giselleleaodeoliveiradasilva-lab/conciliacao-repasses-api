@@ -41,6 +41,10 @@ line-length = 100
 target-version = "py313"
 src = ["src", "tests"]
 
+[tool.ruff.format]
+# Ruff >= 0.17 also formats code blocks inside Markdown; docs/skills are not reformatted.
+exclude = ["*.md"]
+
 [tool.ruff.lint]
 select = [
     "E", "W", "F",  # pycodestyle / pyflakes
@@ -70,7 +74,7 @@ plugins = ["pydantic.mypy"]
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers --strict-config"
+addopts = "-ra --strict-markers --strict-config --cov=conciliacao --cov-report=term-missing"
 markers = [
     "integration: requer PostgreSQL (testcontainers)",
     "e2e: testa a API completa",
