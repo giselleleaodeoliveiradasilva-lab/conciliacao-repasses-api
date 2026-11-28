@@ -10,7 +10,7 @@ Skills são instruções carregadas sob demanda quando a tarefa se encaixa na de
 | Skill | Quando é usada | Conteúdo principal |
 |---|---|---|
 | `dominio-financeiro` | Código de domínio, dinheiro, datas, status | `Money`, `Decimal`, `ROUND_HALF_EVEN`, imutabilidade, precedência de status, relógio/calendário injetados |
-| `padrao-testes` | Qualquer teste | TDD, `test_rnXX_`, AAA, pirâmide, casos de borda obrigatórios, hypothesis, cobertura |
+| `padrao-testes` | Qualquer teste | TDD, `test_rnXX_`, AAA, pirâmide, casos de borda obrigatórios, hypothesis (com exceção para testes de propriedade), cobertura |
 | `padrao-api-persistencia` | `api/`, `infrastructure/`, migrações | Pydantic strict, RFC 9457, Idempotency-Key, SQLAlchemy 2.x, UoW, Alembic, constraints e trigger |
 | `padrao-documentacao-adr` | Decisões, regras, fim de incremento | Quando atualizar cada documento, ADRs, docstrings, CHANGELOG, commits |
 

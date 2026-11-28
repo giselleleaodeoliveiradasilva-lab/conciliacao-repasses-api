@@ -67,6 +67,7 @@ valor_liquido   = valor_bruto − comissao − tarifa_fixa
 ### RN-06 — Contrato vigente
 - Cada contrato pertence a uma origem e tem vigência `[valido_de, valido_ate]` (`valido_ate` opcional = vigente indefinidamente).
 - Para uma data de transação deve existir **exatamente um** contrato vigente da origem. Nenhum ou mais de um gera erro de domínio (`ContractNotFoundError` / `AmbiguousContractError`); o item não é conciliado automaticamente.
+- Na classificação (RN-11 a RN-15), um item cujo contrato não é encontrado ou é ambíguo é classificado como **`PENDENTE`** — nunca conciliado automaticamente — até que o contrato seja corrigido.
 
 ---
 
@@ -84,6 +85,9 @@ Um par é `CONCILIADO` quando **todas** as condições valem:
 3. O valor líquido recebido é igual ao esperado (RN-04 e RN-05);
 4. A data de liquidação está dentro da janela `[data_prevista − tolerancia_dias, data_prevista + tolerancia_dias]` (RN-17).
 
+- Se o valor líquido esperado do par não puder ser calculado por resultar `≤ 0` (`NonPositiveNetAmountError`, RN-04), o par é classificado como **`PENDENTE`** — nunca conciliado automaticamente — e a execução não é interrompida.
+  - Se, além disso, a data de liquidação estiver fora da janela, prevalece a precedência da RN-15: o par é **`DIVERGENTE`** com `PRAZO` (a condição de `DIVERGENTE` é satisfeita antes da de `PENDENTE`).
+
 ### RN-12 — `DIVERGENTE`
 Um item é `DIVERGENTE` quando:
 - existe par 1:1, mas a moeda difere (`MOEDA`), o valor difere (`VALOR`) e/ou a data está fora da janela (`PRAZO`); **ou**
@@ -91,10 +95,13 @@ Um item é `DIVERGENTE` quando:
 
 **Todos** os tipos de divergência encontrados são registrados, não apenas o primeiro.
 
+- `MOEDA` é registrada quando a moeda da liquidação ou a do valor bruto do lançamento interno difere da moeda do contrato. Nesse caso o valor **não** é comparado (não se registra `VALOR`), mas o prazo continua sendo verificado (`PRAZO`).
+
 ### RN-13 — `PENDENTE`
 Um item sem contraparte permanece `PENDENTE` enquanto sua janela de espera não expirou:
 - Lançamento interno órfão: `data_referencia ≤ data_prevista + tolerancia_dias`.
 - Liquidação órfã: `data_referencia ≤ data_liquidacao + tolerancia_dias`.
+  - Como a liquidação órfã não tem data de transação, `tolerancia_dias` vem do contrato vigente da origem na **data de liquidação** (RN-06).
 
 Expirada a janela, o item passa a `DIVERGENTE` (RN-12).
 

@@ -16,6 +16,17 @@ class SettlementCalendar(Protocol):
 
     Implementations must keep ``days_between(start, add_days(start, n)) == n`` and
     ``add_days(start, days_between(start, end)) == end``.
+
+    They must also be monotonic: `add_days` is non-decreasing in `days`, and
+    ``days_between(start, end)`` is non-decreasing in `end` (and non-increasing in `start`).
+    The engine relies on this to check windows with `days_between` instead of building the
+    bounds with `add_days` (RN-11, RN-13, RN-17): ``|days_between(expected, d)| <= tolerance``
+    is then equivalent to ``d`` in ``[add_days(expected, -tolerance),
+    add_days(expected, tolerance)]``.
+
+    Warning for a future business-days calendar: it must define `days_between` for dates
+    that are not business days (e.g. a weekend settlement) consistently with `add_days`
+    and keep the monotonicity above, or the window checks of the engine become wrong.
     """
 
     def add_days(self, start: date, days: int) -> date:

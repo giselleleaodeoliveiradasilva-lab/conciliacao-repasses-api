@@ -28,8 +28,8 @@ Os **valores dos status** permanecem em português também no código.
 | Valor líquido | `net_amount` | Valor após comissão e tarifa (RN-04). |
 | Data prevista | `expected_date` | `data_transacao + D+N` (RN-17). |
 | Data de referência | `reference_date` | Data "de corte" para a qual a conciliação é avaliada (RN-13, RN-16). |
-| Conciliação (resultado) | `ReconciliationResult` | Classificação de uma chave em um dos status. |
-| Status | `ReconciliationStatus` | `CONCILIADO`, `DIVERGENTE`, `PENDENTE`, `DUPLICADO`. |
+| Conciliação (resultado) | `ReconciliationResult` | Classificação imutável de uma chave: `key`, `status`, `discrepancies` (todas as encontradas, na ordem de declaração de `DiscrepancyType`) e os registros do grupo (`ledger_entry` opcional e `settlements`). Produzida por `reconcile`, uma por chave, ordenada pela chave (RN-11 a RN-16). |
+| Status | `ReconciliationStatus` | `CONCILIADO`, `DIVERGENTE`, `PENDENTE`, `DUPLICADO`; precedência `DUPLICADO > DIVERGENTE > PENDENTE > CONCILIADO` (RN-15). |
 | Tipo de divergência | `DiscrepancyType` | `VALOR`, `PRAZO`, `MOEDA`, `ORFAO_INTERNO`, `ORFAO_EXTERNO`, `DUPLICIDADE`. |
 | Órfão | `orphan` | Item sem contraparte do outro lado. |
 | Ajuste / Resolução / Estorno | `Adjustment` / `Resolution` / `Reversal` | Ações manuais registradas que geram novo resultado (RN-30). |

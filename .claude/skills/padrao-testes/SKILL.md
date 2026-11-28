@@ -62,6 +62,8 @@ Use para invariantes, por exemplo:
 - Motor: mesmas entradas em ordens diferentes → mesmo resultado (RN-16).
 - Importação: importar duas vezes == importar uma vez (RN-20).
 
+Exceção aceita à regra "sem `if`/`for`" (§3): um teste de propriedade pode iterar sobre a coleção de resultados e escolher a invariante pelo formato do grupo, desde que o oráculo seja independente da implementação (não recalcule com a mesma fórmula do código).
+
 Gere `Decimal` com `st.decimals(places=2, allow_nan=False, allow_infinity=False, min_value=..., max_value=...)`.
 
 ## 7. Comandos e metas

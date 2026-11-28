@@ -71,7 +71,7 @@ uv run pytest tests/unit/domain --no-cov       # execução parcial local, sem c
 
 - [x] 1. Regras de negócio, arquitetura, ADRs, skills e agentes
 - [x] 2. Value object `Money` e tipos de domínio
-- [ ] 3. Motor de conciliação (domínio puro)
+- [x] 3. Motor de conciliação (domínio puro)
 - [ ] 4. Persistência e migrações
 - [ ] 5. Importação CSV idempotente
 - [ ] 6. API REST
