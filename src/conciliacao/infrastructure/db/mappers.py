@@ -1,0 +1,118 @@
+"""Explicit mappers between domain entities and ORM models (skill `padrao-api-persistencia` §2).
+
+Domain -> model copies every field; ``Money`` is split into its amount and the row currency.
+Model -> domain always goes through the domain constructors (``Money``, ``Contract``,
+``LedgerEntry``, ``Settlement``), so rows are revalidated on the way back (RN-01, RN-02,
+RN-04, RN-41) and a row that the domain would reject raises the domain error instead of
+producing an invalid entity.
+
+Amounts loaded from ``NUMERIC(18,2)`` keep exactly 2 places and fee rates from
+``NUMERIC(9,6)`` keep 6 places (``0.0199`` comes back as ``0.019900``); both are accepted by
+the domain without any rounding (RN-01, RN-04).
+"""
+
+from conciliacao.domain.contract import Contract
+from conciliacao.domain.entities import LedgerEntry, Settlement
+from conciliacao.domain.money import Money
+from conciliacao.infrastructure.db.models import ContractModel, LedgerEntryModel, SettlementModel
+
+
+def contract_to_model(contract: Contract) -> ContractModel:
+    """Map a `Contract` to a new, not yet persisted, `ContractModel`.
+
+    The amount tolerance is always stored, including the 0.00 default (RN-05).
+    """
+    return ContractModel(
+        source=contract.source,
+        currency=contract.currency,
+        fee_rate=contract.fee_rate,
+        fixed_fee=contract.fixed_fee.amount,
+        amount_tolerance=contract.amount_tolerance.amount,
+        settlement_days=contract.settlement_days,
+        date_tolerance_days=contract.date_tolerance_days,
+        valid_from=contract.valid_from,
+        valid_until=contract.valid_until,
+    )
+
+
+def contract_from_model(model: ContractModel) -> Contract:
+    """Rebuild a `Contract` from a `ContractModel`, revalidating it.
+
+    Raises:
+        DomainError: Any error raised by the `Money` or `Contract` constructors, e.g.
+            `InvalidCurrencyError`, `InvalidFeeRateError` or `InvalidContractError`.
+    """
+    return Contract(
+        source=model.source,
+        currency=model.currency,
+        fee_rate=model.fee_rate,
+        fixed_fee=Money(model.fixed_fee, model.currency),
+        settlement_days=model.settlement_days,
+        date_tolerance_days=model.date_tolerance_days,
+        valid_from=model.valid_from,
+        valid_until=model.valid_until,
+        amount_tolerance=Money(model.amount_tolerance, model.currency),
+    )
+
+
+def ledger_entry_to_model(entry: LedgerEntry) -> LedgerEntryModel:
+    """Map a `LedgerEntry` to a new, not yet persisted, `LedgerEntryModel`."""
+    return LedgerEntryModel(
+        source=entry.source,
+        transaction_id=entry.transaction_id,
+        transaction_date=entry.transaction_date,
+        gross_amount=entry.gross_amount.amount,
+        currency=entry.gross_amount.currency,
+    )
+
+
+def ledger_entry_from_model(model: LedgerEntryModel) -> LedgerEntry:
+    """Rebuild a `LedgerEntry` from a `LedgerEntryModel`, revalidating it.
+
+    Raises:
+        DomainError: Any error raised by the `Money` or `LedgerEntry` constructors.
+    """
+    return LedgerEntry(
+        source=model.source,
+        transaction_id=model.transaction_id,
+        transaction_date=model.transaction_date,
+        gross_amount=Money(model.gross_amount, model.currency),
+    )
+
+
+def settlement_to_model(settlement: Settlement) -> SettlementModel:
+    """Map a `Settlement` to a new, not yet persisted, `SettlementModel`.
+
+    The single `currency` column holds the currency shared by net and gross amounts, which
+    the domain guarantees to be equal (RN-02).
+    """
+    gross = settlement.gross_amount
+    return SettlementModel(
+        source=settlement.source,
+        transaction_id=settlement.transaction_id,
+        settlement_id=settlement.settlement_id,
+        settlement_date=settlement.settlement_date,
+        net_amount=settlement.net_amount.amount,
+        gross_amount=None if gross is None else gross.amount,
+        currency=settlement.net_amount.currency,
+    )
+
+
+def settlement_from_model(model: SettlementModel) -> Settlement:
+    """Rebuild a `Settlement` from a `SettlementModel`, revalidating it.
+
+    A ``NULL`` gross amount means the source did not inform it (RN-05).
+
+    Raises:
+        DomainError: Any error raised by the `Money` or `Settlement` constructors.
+    """
+    return Settlement(
+        source=model.source,
+        transaction_id=model.transaction_id,
+        settlement_id=model.settlement_id,
+        settlement_date=model.settlement_date,
+        net_amount=Money(model.net_amount, model.currency),
+        gross_amount=(
+            None if model.gross_amount is None else Money(model.gross_amount, model.currency)
+        ),
+    )

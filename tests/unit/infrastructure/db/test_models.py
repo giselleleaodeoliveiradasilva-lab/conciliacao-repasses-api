@@ -1,0 +1,129 @@
+"""Unit tests for the SQLAlchemy model metadata (no database).
+
+Rules: RN-41 (NUMERIC(18,2) for amounts, NUMERIC(9,6) for fee rates), RN-21 (named unique
+constraints), RN-02/RN-04/RN-05/RN-17/RN-41 (named check constraints), RN-34 (no cascading
+deletes).
+"""
+
+import pytest
+from sqlalchemy import CheckConstraint, Numeric, Table, UniqueConstraint
+
+from conciliacao.infrastructure.db.models import Base
+
+
+def _table(name: str) -> Table:
+    return Base.metadata.tables[name]
+
+
+def test_rn21_rn41_metadata_declares_only_the_three_financial_tables() -> None:
+    # Act
+    names = set(Base.metadata.tables)
+    # Assert
+    assert names == {"contracts", "ledger_entries", "settlements"}
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "precision", "scale"),
+    [
+        ("contracts", "fee_rate", 9, 6),
+        ("contracts", "fixed_fee", 18, 2),
+        ("contracts", "amount_tolerance", 18, 2),
+        ("ledger_entries", "gross_amount", 18, 2),
+        ("settlements", "net_amount", 18, 2),
+        ("settlements", "gross_amount", 18, 2),
+    ],
+)
+def test_rn41_monetary_and_rate_columns_use_fixed_numeric_storage(
+    table: str, column: str, precision: int, scale: int
+) -> None:
+    # Act
+    column_type = _table(table).c[column].type
+    # Assert
+    assert isinstance(column_type, Numeric)
+    assert (column_type.precision, column_type.scale, column_type.asdecimal) == (
+        precision,
+        scale,
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("table", "nullable_columns"),
+    [
+        ("contracts", {"valid_until"}),
+        ("ledger_entries", set()),
+        ("settlements", {"gross_amount"}),
+    ],
+)
+def test_rn05_rn06_only_optional_domain_fields_are_nullable(
+    table: str, nullable_columns: set[str]
+) -> None:
+    # Act
+    nullable = {column.name for column in _table(table).columns if column.nullable}
+    # Assert
+    assert nullable == nullable_columns
+
+
+@pytest.mark.parametrize(
+    ("table", "name", "columns"),
+    [
+        ("ledger_entries", "uq_ledger_entries_source_transaction_id", ["source", "transaction_id"]),
+        ("settlements", "uq_settlements_source_settlement_id", ["source", "settlement_id"]),
+    ],
+)
+def test_rn21_unique_constraints_are_named(table: str, name: str, columns: list[str]) -> None:
+    # Act
+    uniques = {
+        constraint.name: [column.name for column in constraint.columns]
+        for constraint in _table(table).constraints
+        if isinstance(constraint, UniqueConstraint)
+    }
+    # Assert
+    assert uniques == {name: columns}
+
+
+@pytest.mark.parametrize(
+    ("table", "names"),
+    [
+        (
+            "contracts",
+            {
+                "ck_contracts_currency_iso_4217",
+                "ck_contracts_fee_rate_range",
+                "ck_contracts_fixed_fee_non_negative",
+                "ck_contracts_amount_tolerance_non_negative",
+                "ck_contracts_settlement_days_non_negative",
+                "ck_contracts_date_tolerance_days_non_negative",
+            },
+        ),
+        (
+            "ledger_entries",
+            {"ck_ledger_entries_currency_iso_4217", "ck_ledger_entries_gross_amount_positive"},
+        ),
+        (
+            "settlements",
+            {
+                "ck_settlements_currency_iso_4217",
+                "ck_settlements_net_amount_positive",
+                "ck_settlements_gross_amount_positive",
+            },
+        ),
+    ],
+)
+def test_rn02_rn04_rn05_rn17_rn41_check_constraints_are_named(table: str, names: set[str]) -> None:
+    # Act
+    checks = {
+        str(constraint.name)
+        for constraint in _table(table).constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    # Assert
+    assert checks == names
+
+
+@pytest.mark.parametrize("table", ["contracts", "ledger_entries", "settlements"])
+def test_rn34_no_foreign_key_deletes_in_cascade(table: str) -> None:
+    # Act
+    on_delete = {fk.ondelete for fk in _table(table).foreign_keys}
+    # Assert: no FK at all in this increment, hence nothing can cascade
+    assert on_delete == set()

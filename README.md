@@ -67,6 +67,29 @@ uv run pytest                                  # testes + cobertura (falha abaix
 uv run pytest tests/unit/domain --no-cov       # execução parcial local, sem checagem de cobertura
 ```
 
+Os testes de `tests/integration/` sobem um PostgreSQL com testcontainers (imagem fixada `postgres:17.6`,
+definida em `tests/integration/docker_support.py`) e exigem Docker em execução.
+Sem Docker, eles são **pulados com o motivo exibido** no resumo do pytest (não passam em silêncio).
+Para exigir que rodem (por exemplo, antes de um commit ou na CI), defina `REQUIRE_DOCKER=1`:
+a falta de Docker passa a **falhar** a execução.
+
+```bash
+REQUIRE_DOCKER=1 uv run pytest
+```
+
+### Banco de dados e migrações
+
+O esquema é criado apenas por migrações Alembic. A URL do banco vem da variável de ambiente `DATABASE_URL`,
+com o driver psycopg 3:
+
+```bash
+export DATABASE_URL="postgresql+psycopg://usuario:senha@localhost:5432/conciliacao"
+uv run alembic upgrade head          # aplica as migrações
+uv run alembic upgrade head --sql    # apenas exibe o SQL, sem conectar
+```
+
+A migração inicial não tem `downgrade`: reverter destruiria registros financeiros (RN-34).
+
 ## Roadmap
 
 - [x] 1. Regras de negócio, arquitetura, ADRs, skills e agentes

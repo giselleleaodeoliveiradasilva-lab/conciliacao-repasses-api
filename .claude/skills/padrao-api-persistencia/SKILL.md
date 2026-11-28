@@ -63,8 +63,8 @@ Toda regra de integridade relevante existe **também** no banco:
 - Inserção de eventos de auditoria usa `pg_advisory_xact_lock` para serializar a cadeia de hash (RN-33).
 
 ### Migrações (Alembic)
-- Toda mudança de modelo gera migração: `uv run alembic revision --autogenerate -m "descricao"`.
-- **Revise** a migração gerada (autogenerate não detecta triggers, checks nomeados nem dados).
+- Toda mudança de modelo gera migração, com autogenerate (`uv run alembic revision --autogenerate -m "descricao"`) **ou escrita à mão**.
+- Sempre **revise** a migração (autogenerate não detecta triggers, checks nomeados nem dados) e confira modelo × migração por teste (ADR-0008).
 - Migrações têm `downgrade` funcional, exceto quando a reversão destruiria dados financeiros — nesse caso, `downgrade` lança erro explicando o motivo.
 - Proibido `metadata.create_all()` fora de testes.
 

@@ -1,0 +1,122 @@
+"""Alembic migrations in offline (``--sql``) mode: no database or Docker needed.
+
+Renders the DDL of the hand-written migration and checks the named constraints, plus the
+`env.py` behavior (URL from `DATABASE_URL`) and the refused downgrade.
+
+Rules: RN-02, RN-04, RN-05, RN-17, RN-21, RN-34, RN-41.
+"""
+
+from io import StringIO
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import CheckConstraint
+
+from conciliacao.infrastructure.db.models import Base
+
+_ALEMBIC_INI = Path(__file__).resolve().parents[4] / "alembic.ini"
+_DUMMY_URL = "postgresql+psycopg://user:secret@localhost:5432/conciliacao"
+
+
+def _config(buffer: StringIO) -> Config:
+    return Config(str(_ALEMBIC_INI), output_buffer=buffer)
+
+
+@pytest.fixture
+def upgrade_sql(monkeypatch: pytest.MonkeyPatch) -> str:
+    """DDL rendered by ``alembic upgrade head --sql``."""
+    monkeypatch.setenv("DATABASE_URL", _DUMMY_URL)
+    buffer = StringIO()
+    command.upgrade(_config(buffer), "head", sql=True)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        # RN-21
+        "CONSTRAINT uq_ledger_entries_source_transaction_id UNIQUE (source, transaction_id)",
+        "CONSTRAINT uq_settlements_source_settlement_id UNIQUE (source, settlement_id)",
+        # RN-41
+        "CONSTRAINT ck_ledger_entries_gross_amount_positive CHECK (gross_amount > 0)",
+        "CONSTRAINT ck_settlements_net_amount_positive CHECK (net_amount > 0)",
+        "CONSTRAINT ck_settlements_gross_amount_positive "
+        "CHECK (gross_amount IS NULL OR gross_amount > 0)",
+        # RN-04 / RN-05
+        "CONSTRAINT ck_contracts_fee_rate_range CHECK (fee_rate >= 0 AND fee_rate < 1)",
+        "CONSTRAINT ck_contracts_fixed_fee_non_negative CHECK (fixed_fee >= 0)",
+        "CONSTRAINT ck_contracts_amount_tolerance_non_negative CHECK (amount_tolerance >= 0)",
+        # RN-17
+        "CONSTRAINT ck_contracts_settlement_days_non_negative CHECK (settlement_days >= 0)",
+        "CONSTRAINT ck_contracts_date_tolerance_days_non_negative CHECK (date_tolerance_days >= 0)",
+        # RN-02
+        "CONSTRAINT ck_contracts_currency_iso_4217 CHECK (currency ~ '^[A-Z]{3}$')",
+        "CONSTRAINT ck_ledger_entries_currency_iso_4217 CHECK (currency ~ '^[A-Z]{3}$')",
+        "CONSTRAINT ck_settlements_currency_iso_4217 CHECK (currency ~ '^[A-Z]{3}$')",
+        # Surrogate keys
+        "CONSTRAINT pk_contracts PRIMARY KEY (id)",
+        "CONSTRAINT pk_ledger_entries PRIMARY KEY (id)",
+        "CONSTRAINT pk_settlements PRIMARY KEY (id)",
+    ],
+)
+def test_rn02_rn04_rn05_rn17_rn21_rn41_upgrade_declares_named_constraint(
+    upgrade_sql: str, fragment: str
+) -> None:
+    # Assert
+    assert fragment in upgrade_sql
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "fee_rate NUMERIC(9, 6) NOT NULL",
+        "fixed_fee NUMERIC(18, 2) NOT NULL",
+        "amount_tolerance NUMERIC(18, 2) NOT NULL",
+        "gross_amount NUMERIC(18, 2) NOT NULL",  # ledger_entries
+        "net_amount NUMERIC(18, 2) NOT NULL",
+        "gross_amount NUMERIC(18, 2),",  # settlements: optional (RN-05)
+        "valid_until DATE,",  # RN-06: open-ended validity
+    ],
+)
+def test_rn41_upgrade_uses_fixed_numeric_storage(upgrade_sql: str, fragment: str) -> None:
+    # Assert
+    assert fragment in upgrade_sql
+
+
+@pytest.mark.parametrize("table", ["contracts", "ledger_entries", "settlements"])
+def test_rn02_rn04_rn05_rn17_rn41_model_checks_match_the_migration(
+    upgrade_sql: str, table: str
+) -> None:
+    # Arrange: autogenerate does not compare CHECK expressions, so compare them here
+    expected = {
+        f"CONSTRAINT {constraint.name} CHECK ({constraint.sqltext})"
+        for constraint in Base.metadata.tables[table].constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    # Act
+    missing = {fragment for fragment in expected if fragment not in upgrade_sql}
+    # Assert
+    assert missing == set()
+
+
+def test_rn34_upgrade_creates_no_cascading_delete(upgrade_sql: str) -> None:
+    # Assert
+    assert "CASCADE" not in upgrade_sql.upper()
+
+
+def test_rn34_downgrade_refuses_to_drop_financial_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setenv("DATABASE_URL", _DUMMY_URL)
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="would destroy financial records"):
+        command.downgrade(_config(StringIO()), "0001:base", sql=True)
+
+
+def test_env_requires_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        command.upgrade(_config(StringIO()), "head", sql=True)

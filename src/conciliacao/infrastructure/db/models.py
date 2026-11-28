@@ -1,0 +1,129 @@
+"""SQLAlchemy 2.x models of the financial tables (ADR-0003).
+
+Columns mirror the domain entities `Contract`, `LedgerEntry` and `Settlement`, plus a
+surrogate primary key. Integrity rules that matter are also enforced by named database
+constraints (skill `padrao-api-persistencia` §2):
+
+- RN-21: ``UNIQUE (source, transaction_id)`` on ledger entries and
+  ``UNIQUE (source, settlement_id)`` on settlements;
+- RN-41: input amounts ``> 0``; money is ``NUMERIC(18,2)`` and fee rates ``NUMERIC(9,6)``.
+  A magnitude above the limit is rejected by the database (``numeric field overflow``),
+  never truncated. Extra decimal places, however, are silently rounded by PostgreSQL
+  (half away from zero) when coercing to the column typmod, before any CHECK runs:
+  ``100.005`` becomes ``100.01``. The RN-01 protection is to write only through the domain
+  and `conciliacao.infrastructure.db.mappers`: `Money` rejects more than 2 places and
+  `Contract` rejects fee rates with more than 6;
+- RN-04/RN-05: ``0 <= fee_rate < 1``, ``fixed_fee >= 0`` and ``amount_tolerance >= 0``;
+- RN-17: ``settlement_days >= 0`` and ``date_tolerance_days >= 0``;
+- RN-02: ``currency ~ '^[A-Z]{3}$'`` in every table;
+- RN-34: no foreign key deletes in cascade (there are no foreign keys in these tables).
+
+The constraint SQL is duplicated, on purpose, in the hand-written migration
+``migrations/versions/0001_financial_tables.py``; keep both in sync.
+"""
+
+from datetime import date
+from decimal import Decimal
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Date,
+    Identity,
+    Integer,
+    MetaData,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+NAMING_CONVENTION = {
+    "pk": "pk_%(table_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_N_name)s_%(referred_table_name)s",
+    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+}
+"""Deterministic constraint names, e.g. ``ck_contracts_fee_rate_range``."""
+
+# Storage limits of RN-41 / ADR-0002.
+MONEY = Numeric(18, 2, asdecimal=True)
+FEE_RATE = Numeric(9, 6, asdecimal=True)
+CURRENCY = String(3)
+
+_CURRENCY_FORMAT = "currency ~ '^[A-Z]{3}$'"  # RN-02: format only, case-sensitive
+
+
+class Base(DeclarativeBase):
+    """Declarative base with the project naming convention."""
+
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class ContractModel(Base):
+    """Row of ``contracts``: commercial terms of a source for a validity period."""
+
+    __tablename__ = "contracts"
+    __table_args__ = (
+        CheckConstraint(_CURRENCY_FORMAT, name="currency_iso_4217"),
+        CheckConstraint("fee_rate >= 0 AND fee_rate < 1", name="fee_rate_range"),
+        CheckConstraint("fixed_fee >= 0", name="fixed_fee_non_negative"),
+        CheckConstraint("amount_tolerance >= 0", name="amount_tolerance_non_negative"),
+        CheckConstraint("settlement_days >= 0", name="settlement_days_non_negative"),
+        CheckConstraint("date_tolerance_days >= 0", name="date_tolerance_days_non_negative"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    source: Mapped[str] = mapped_column(String)
+    currency: Mapped[str] = mapped_column(CURRENCY)
+    fee_rate: Mapped[Decimal] = mapped_column(FEE_RATE)
+    fixed_fee: Mapped[Decimal] = mapped_column(MONEY)
+    amount_tolerance: Mapped[Decimal] = mapped_column(MONEY)
+    settlement_days: Mapped[int] = mapped_column(Integer)
+    date_tolerance_days: Mapped[int] = mapped_column(Integer)
+    valid_from: Mapped[date] = mapped_column(Date)
+    valid_until: Mapped[date | None] = mapped_column(Date)
+
+
+class LedgerEntryModel(Base):
+    """Row of ``ledger_entries``: what is expected to be received for a transaction."""
+
+    __tablename__ = "ledger_entries"
+    __table_args__ = (
+        UniqueConstraint("source", "transaction_id"),
+        CheckConstraint(_CURRENCY_FORMAT, name="currency_iso_4217"),
+        CheckConstraint("gross_amount > 0", name="gross_amount_positive"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    source: Mapped[str] = mapped_column(String)
+    transaction_id: Mapped[str] = mapped_column(String)
+    transaction_date: Mapped[date] = mapped_column(Date)
+    gross_amount: Mapped[Decimal] = mapped_column(MONEY)
+    currency: Mapped[str] = mapped_column(CURRENCY)
+
+
+class SettlementModel(Base):
+    """Row of ``settlements``: one statement row actually paid by a source.
+
+    A single `currency` column applies to both `net_amount` and the optional `gross_amount`:
+    the domain already requires them to share a currency (RN-02, RN-05).
+    """
+
+    __tablename__ = "settlements"
+    __table_args__ = (
+        UniqueConstraint("source", "settlement_id"),
+        CheckConstraint(_CURRENCY_FORMAT, name="currency_iso_4217"),
+        CheckConstraint("net_amount > 0", name="net_amount_positive"),
+        CheckConstraint("gross_amount IS NULL OR gross_amount > 0", name="gross_amount_positive"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    source: Mapped[str] = mapped_column(String)
+    transaction_id: Mapped[str] = mapped_column(String)
+    settlement_id: Mapped[str] = mapped_column(String)
+    settlement_date: Mapped[date] = mapped_column(Date)
+    net_amount: Mapped[Decimal] = mapped_column(MONEY)
+    gross_amount: Mapped[Decimal | None] = mapped_column(MONEY)
+    currency: Mapped[str] = mapped_column(CURRENCY)
