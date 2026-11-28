@@ -5,8 +5,9 @@ fresh, empty `UnitOfWork`. The same object is entered several times: each ``with
 one transaction, and what one block commits must be visible to the next ones.
 
 Rules: RN-21 (uniqueness by business key: identical record is a no-op, different content
-raises `ConflictingRecordError`, nothing is overwritten, a batch is atomic) and RN-16
-(deterministic read order: insertion order).
+raises `ConflictingRecordError`, nothing is overwritten, a batch is atomic), RN-16
+(deterministic read order: insertion order) and RN-20 (one batch per content hash; a second
+batch with the same hash is not stored and the stored one is never overwritten).
 """
 
 from collections.abc import Callable
@@ -17,11 +18,13 @@ from typing import cast
 import pytest
 
 from conciliacao.application.ports import (
+    BatchRepository,
     ContractRepository,
     LedgerEntryRepository,
     SettlementRepository,
     UnitOfWork,
 )
+from conciliacao.domain.batch import Batch, BatchType
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import ConflictingRecordError
 from conciliacao.domain.money import Money
@@ -34,6 +37,16 @@ def _usd(amount: str) -> Money:
 
 _LEDGER_ENTRY = make_ledger_entry(source="ACQUIRER_A", transaction_id="TX-1")
 _SETTLEMENT = make_settlement(source="ACQUIRER_A", transaction_id="TX-1", settlement_id="ST-1")
+_BATCH = Batch(
+    source="ACQUIRER_A",
+    batch_type=BatchType.LEDGER_ENTRIES,
+    content_hash="a2a653d2e232d14c8dfe8f9957077664ea1c24c9473f816b8c7bdb0b6e1f1248",
+)
+_OTHER_BATCH = Batch(
+    source="ACQUIRER_A",
+    batch_type=BatchType.SETTLEMENTS,
+    content_hash="205a7156fa5953c3e93002262977ef27a3699f0589a53dfe25a794d0042219b0",
+)
 
 
 class _AbortError(Exception):
@@ -107,6 +120,10 @@ def _contracts_of(uow: UnitOfWork) -> ContractRepository:
     return uow.contracts
 
 
+def _batches_of(uow: UnitOfWork) -> BatchRepository:
+    return uow.batches
+
+
 def _add_ledger_entry_to(repository: object) -> None:
     cast(LedgerEntryRepository, repository).add(_LEDGER_ENTRY)
 
@@ -117,6 +134,14 @@ def _add_settlement_to(repository: object) -> None:
 
 def _add_contract_to(repository: object) -> None:
     cast(ContractRepository, repository).add(make_contract())
+
+
+def _add_batch_to(repository: object) -> None:
+    cast(BatchRepository, repository).add(_BATCH)
+
+
+def _find_batch_in(repository: object) -> None:
+    cast(BatchRepository, repository).find_by_hash(_BATCH.content_hash)
 
 
 def _add_ledger_entry_via(uow: UnitOfWork) -> None:
@@ -131,6 +156,32 @@ def _add_contract_via(uow: UnitOfWork) -> None:
     uow.contracts.add(make_contract())
 
 
+def _add_batch_via(uow: UnitOfWork) -> None:
+    uow.batches.add(_BATCH)
+
+
+def _find_batch_via(uow: UnitOfWork) -> None:
+    uow.batches.find_by_hash(_BATCH.content_hash)
+
+
+def _commit_batches(uow: UnitOfWork, *batches: Batch) -> tuple[bool, ...]:
+    with uow:
+        added = tuple(uow.batches.add(batch) for batch in batches)
+        uow.commit()
+    return added
+
+
+def _stored_batch(uow: UnitOfWork, content_hash: str) -> Batch | None:
+    with uow:
+        return uow.batches.find_by_hash(content_hash)
+
+
+def _add_batch_then_abort(uow: UnitOfWork) -> None:
+    with uow:
+        uow.batches.add(_BATCH)
+        raise _AbortError
+
+
 def _commit(uow: UnitOfWork) -> None:
     uow.commit()
 
@@ -139,6 +190,8 @@ _OPERATIONS_OUTSIDE_THE_BLOCK = [
     pytest.param(_add_ledger_entry_via, id="ledger-entries"),
     pytest.param(_add_settlement_via, id="settlements"),
     pytest.param(_add_contract_via, id="contracts"),
+    pytest.param(_add_batch_via, id="batches-add"),
+    pytest.param(_find_batch_via, id="batches-find"),
     pytest.param(_commit, id="commit"),
 ]
 
@@ -335,6 +388,79 @@ class UnitOfWorkContract:
         with uow:
             assert uow.contracts.list_all() == (contract, contract)
 
+    # ------------------------------------------------------------------ batches
+
+    def test_rn20_new_batch_is_stored_and_found_by_hash(self, uow: UnitOfWork) -> None:
+        # Act
+        added = _commit_batches(uow, _BATCH)
+        # Assert
+        assert added == (True,)
+        assert _stored_batch(uow, _BATCH.content_hash) == _BATCH
+
+    def test_rn20_find_by_unknown_hash_returns_none(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_batches(uow, _BATCH)
+        # Act / Assert
+        assert _stored_batch(uow, _OTHER_BATCH.content_hash) is None
+
+    def test_rn20_batches_with_other_hashes_are_all_stored(self, uow: UnitOfWork) -> None:
+        # Act
+        added = _commit_batches(uow, _BATCH, _OTHER_BATCH)
+        # Assert
+        assert added == (True, True)
+        assert _stored_batch(uow, _BATCH.content_hash) == _BATCH
+        assert _stored_batch(uow, _OTHER_BATCH.content_hash) == _OTHER_BATCH
+
+    def test_rn20_batch_with_hash_already_committed_is_not_stored(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_batches(uow, _BATCH)
+        # Act: an equal batch built separately, not the same object
+        added = _commit_batches(uow, Batch(_BATCH.source, _BATCH.batch_type, _BATCH.content_hash))
+        # Assert
+        assert added == (False,)
+        assert _stored_batch(uow, _BATCH.content_hash) == _BATCH
+
+    def test_rn20_batch_with_hash_added_in_the_same_transaction_is_not_stored(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Act
+        added = _commit_batches(uow, _BATCH, _BATCH)
+        # Assert
+        assert added == (True, False)
+        assert _stored_batch(uow, _BATCH.content_hash) == _BATCH
+
+    def test_rn20_stored_batch_is_never_overwritten_by_one_with_the_same_hash(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Arrange
+        _commit_batches(uow, _BATCH)
+        other_type = Batch("ACQUIRER_A", BatchType.SETTLEMENTS, _BATCH.content_hash)
+        # Act
+        added = _commit_batches(uow, other_type)
+        # Assert
+        assert added == (False,)
+        assert _stored_batch(uow, _BATCH.content_hash) == _BATCH
+
+    def test_rn20_batch_is_visible_inside_the_same_unit_of_work(self, uow: UnitOfWork) -> None:
+        # Act / Assert
+        with uow:
+            uow.batches.add(_BATCH)
+            assert uow.batches.find_by_hash(_BATCH.content_hash) == _BATCH
+
+    def test_rn20_batch_added_without_commit_is_discarded(self, uow: UnitOfWork) -> None:
+        # Arrange
+        with uow:
+            uow.batches.add(_BATCH)
+        # Act / Assert
+        assert _stored_batch(uow, _BATCH.content_hash) is None
+
+    def test_rn20_exception_discards_the_batch_and_propagates(self, uow: UnitOfWork) -> None:
+        # Act
+        with pytest.raises(_AbortError):
+            _add_batch_then_abort(uow)
+        # Assert
+        assert _stored_batch(uow, _BATCH.content_hash) is None
+
     # ------------------------------------------------------------------ read order
 
     def test_rn16_list_all_returns_records_in_insertion_order(self, uow: UnitOfWork) -> None:
@@ -449,6 +575,8 @@ class UnitOfWorkContract:
             pytest.param(_ledger_entries_of, _add_ledger_entry_to, id="ledger-entries"),
             pytest.param(_settlements_of, _add_settlement_to, id="settlements"),
             pytest.param(_contracts_of, _add_contract_to, id="contracts"),
+            pytest.param(_batches_of, _add_batch_to, id="batches-add"),
+            pytest.param(_batches_of, _find_batch_in, id="batches-find"),
         ],
     )
     def test_repository_reference_kept_after_leaving_is_unusable(

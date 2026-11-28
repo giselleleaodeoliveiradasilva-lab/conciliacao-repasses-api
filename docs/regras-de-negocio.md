@@ -136,7 +136,15 @@ O primeiro status cujas condições forem satisfeitas é o resultado.
 ### RN-20 — Lote idempotente
 - Cada lote importado é identificado por `SHA-256(origem + conteúdo normalizado)`.
   - Normalização: codificação UTF-8, quebras de linha `\n`, remoção de espaços nas bordas de cada campo e de linhas vazias finais.
+    - "Espaços" são apenas o espaço (U+0020) e o TAB (U+0009); outros caracteres, inclusive espaços Unicode, fazem parte do conteúdo. Não há normalização Unicode.
+    - Quebras de linha `\r\n` e `\r` isolado viram `\n`. O BOM UTF-8 no início do arquivo é descartado na leitura.
+    - Linha vazia final é a linha sem campos ou com um único campo vazio após a normalização; uma linha só com separadores (ex.: `,,`) é conteúdo.
+    - A origem não é normalizada; origem com espaços nas bordas é rejeitada na borda. O tipo do lote não entra no hash.
 - Reimportar um lote com o mesmo hash **não cria nenhum registro** e retorna a referência ao lote já existente.
+- O conteúdo normalizado inclui a linha de cabeçalho.
+- Um lote é de um único tipo (liquidações ou lançamentos internos) e de uma única origem; registros de outro tipo ou de outra origem tornam o lote inválido (`InvalidBatchError`).
+- Lote sem nenhum registro (apenas cabeçalho) é rejeitado (`InvalidBatchError`).
+- Os registros de um lote novo são gravados em ordem determinística de chave, evitando deadlock entre lotes concorrentes com chaves sobrepostas.
 
 ### RN-21 — Unicidade de registros
 - Liquidação: única por `(origem, id_liquidacao)`. Lançamento interno: único por `(origem, id_transacao)`.

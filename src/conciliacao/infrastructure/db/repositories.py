@@ -13,11 +13,14 @@ back) or skips (it committed); so a unique violation never surfaces, the transac
 aborted and no savepoint is needed. The conflict target is restricted to the business key,
 so CHECK and other violations still raise the database error, unmasked.
 
-Known limitation: the guarantee is for a race on the same key. Two concurrent batches
-writing overlapping keys in opposite order (A: K1 then K2; B: K2 then K1) wait on each
-other and PostgreSQL aborts one with a deadlock (``OperationalError``), which is not
-translated here. Batches belong to the ``ImportBatch`` use case (a later increment), where
-the options are writing each batch in key order or retrying on a translated deadlock.
+The guarantee is for a race on the same key. Two concurrent writers of overlapping keys in
+opposite order (A: K1 then K2; B: K2 then K1) would wait on each other and PostgreSQL would
+abort one with a deadlock (``OperationalError``), which is not translated here. The
+``ImportBatch`` use case prevents it by writing every batch in business key order (RN-20).
+
+Batches (RN-20) are written with ``INSERT ... ON CONFLICT (content_hash) DO NOTHING
+RETURNING``: a concurrent import of the same batch waits for the first one and then gets
+"not inserted", never a unique violation.
 
 Reads are ordered by the surrogate primary key (insertion order): deterministic and free of
 text collation (ADR-0008 item 1). The reconciliation engine sorts by key anyway (RN-16).
@@ -30,10 +33,13 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.inspection import inspect
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
+from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import ConflictingRecordError
 from conciliacao.infrastructure.db.mappers import (
+    batch_from_model,
+    batch_to_model,
     contract_from_model,
     contract_to_model,
     ledger_entry_from_model,
@@ -43,6 +49,7 @@ from conciliacao.infrastructure.db.mappers import (
 )
 from conciliacao.infrastructure.db.models import (
     Base,
+    BatchModel,
     ContractModel,
     LedgerEntryModel,
     SettlementModel,
@@ -175,3 +182,30 @@ class SqlAlchemyContractRepository(_SessionRepository):
         """Return every contract in insertion order."""
         models = self._session.scalars(select(ContractModel).order_by(ContractModel.id))
         return tuple(contract_from_model(model) for model in models)
+
+
+class SqlAlchemyBatchRepository(_SessionRepository):
+    """`BatchRepository` on ``batches``, unique by ``content_hash`` (RN-20)."""
+
+    def add(self, batch: Batch) -> bool:
+        """Store `batch` unless its hash exists; return whether it was stored (RN-20).
+
+        ``ON CONFLICT (content_hash) DO NOTHING``: if another transaction holds an
+        uncommitted batch with the same hash, PostgreSQL makes this insert wait for it,
+        then skips it (the other committed) or inserts (it rolled back). The stored batch
+        is never overwritten and the unique violation never surfaces.
+        """
+        statement = (
+            insert(BatchModel)
+            .values(_column_values(batch_to_model(batch)))
+            .on_conflict_do_nothing(index_elements=[BatchModel.content_hash])
+            .returning(BatchModel.id)
+        )
+        return self._session.execute(statement).first() is not None
+
+    def find_by_hash(self, content_hash: str) -> Batch | None:
+        """Return the batch with `content_hash`, or ``None`` if there is none."""
+        model = self._session.scalars(
+            select(BatchModel).where(BatchModel.content_hash == content_hash)
+        ).one_or_none()
+        return None if model is None else batch_from_model(model)

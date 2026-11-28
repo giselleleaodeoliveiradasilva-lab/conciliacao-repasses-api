@@ -2,7 +2,7 @@
 
 Domain -> model copies every field; ``Money`` is split into its amount and the row currency.
 Model -> domain always goes through the domain constructors (``Money``, ``Contract``,
-``LedgerEntry``, ``Settlement``), so rows are revalidated on the way back (RN-01, RN-02,
+``LedgerEntry``, ``Settlement``, ``Batch``), so rows are revalidated on the way back (RN-01, RN-02,
 RN-04, RN-41) and a row that the domain would reject raises the domain error instead of
 producing an invalid entity.
 
@@ -11,10 +11,17 @@ Amounts loaded from ``NUMERIC(18,2)`` keep exactly 2 places and fee rates from
 the domain without any rounding (RN-01, RN-04).
 """
 
+from conciliacao.domain.batch import Batch, BatchType
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
+from conciliacao.domain.errors import InvalidBatchError
 from conciliacao.domain.money import Money
-from conciliacao.infrastructure.db.models import ContractModel, LedgerEntryModel, SettlementModel
+from conciliacao.infrastructure.db.models import (
+    BatchModel,
+    ContractModel,
+    LedgerEntryModel,
+    SettlementModel,
+)
 
 
 def contract_to_model(contract: Contract) -> ContractModel:
@@ -116,3 +123,28 @@ def settlement_from_model(model: SettlementModel) -> Settlement:
             None if model.gross_amount is None else Money(model.gross_amount, model.currency)
         ),
     )
+
+
+def batch_to_model(batch: Batch) -> BatchModel:
+    """Map a `Batch` to a new, not yet persisted, `BatchModel` (type stored as its value)."""
+    return BatchModel(
+        source=batch.source,
+        batch_type=batch.batch_type.value,
+        content_hash=batch.content_hash,
+    )
+
+
+def batch_from_model(model: BatchModel) -> Batch:
+    """Rebuild a `Batch` from a `BatchModel`, revalidating it (RN-20).
+
+    Raises:
+        InvalidBatchError: If the stored type is not a `BatchType` value, or any error
+            raised by the `Batch` constructor (blank source, malformed hash).
+    """
+    try:
+        batch_type = BatchType(model.batch_type)
+    except ValueError as error:
+        raise InvalidBatchError(
+            f"batch_type must be a BatchType value, got {model.batch_type!r}"
+        ) from error
+    return Batch(source=model.source, batch_type=batch_type, content_hash=model.content_hash)

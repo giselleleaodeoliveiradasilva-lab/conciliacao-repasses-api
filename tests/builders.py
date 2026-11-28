@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 
+from conciliacao.domain.batch import BatchType, ParsedBatch, batch_content_hash
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.money import Money
@@ -85,4 +86,29 @@ def make_settlement(
         settlement_date=settlement_date,
         net_amount=net_amount if net_amount is not None else brl("97.51"),
         gross_amount=gross_amount,
+    )
+
+
+def make_parsed_batch(
+    first: LedgerEntry | Settlement,
+    *rest: LedgerEntry | Settlement,
+    content_hash: str | None = None,
+) -> ParsedBatch:
+    """Build a `ParsedBatch` of the type and source of `first`.
+
+    Unless given, the hash is computed from a header line and one line per record key, in
+    the given order, so batches with other records (or another order) get another hash.
+    """
+    records = (first, *rest)
+    batch_type = (
+        BatchType.LEDGER_ENTRIES if isinstance(first, LedgerEntry) else BatchType.SETTLEMENTS
+    )
+    if content_hash is None:
+        keys = [
+            [record.transaction_id if isinstance(record, LedgerEntry) else record.settlement_id]
+            for record in records
+        ]
+        content_hash = batch_content_hash(first.source, [["key"], *keys])
+    return ParsedBatch(
+        source=first.source, batch_type=batch_type, content_hash=content_hash, records=records
     )

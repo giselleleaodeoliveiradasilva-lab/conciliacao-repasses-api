@@ -8,10 +8,8 @@ Unlike the other integration tests, these commit for real, so every test starts 
 with empty tables (``TRUNCATE``).
 """
 
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 
 import pytest
 from sqlalchemy import Engine, text
@@ -21,35 +19,18 @@ from sqlalchemy.orm import Session, sessionmaker
 from conciliacao.application.ports import UnitOfWork
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import ConflictingRecordError
-from conciliacao.infrastructure.db.session import create_database_engine, create_session_factory
 from conciliacao.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from tests.builders import brl, make_contract, make_ledger_entry, make_settlement
 from tests.contracts.unit_of_work_contract import UnitOfWorkContract
+from tests.integration.concurrency import (
+    RESULT_TIMEOUT_SECONDS,
+    ConcurrentUnitOfWork,
+    wait_until_backend_waits_on_a_lock,
+)
 
 pytestmark = pytest.mark.integration
 
-_LOCK_WAIT_TIMEOUT_SECONDS = 10.0
-_RESULT_TIMEOUT_SECONDS = 30.0
-
 type _Record = LedgerEntry | Settlement
-
-
-@pytest.fixture
-def engine(migrated_engine: Engine, database_url: str) -> Iterator[Engine]:
-    """Engine built by the project factory on the migrated database; tables left empty."""
-    del migrated_engine  # requested only so that the schema exists
-    database_engine = create_database_engine(database_url)
-    try:
-        yield database_engine
-    finally:
-        with database_engine.begin() as conn:
-            conn.execute(text("TRUNCATE ledger_entries, settlements, contracts RESTART IDENTITY"))
-        database_engine.dispose()
-
-
-@pytest.fixture
-def session_factory(engine: Engine) -> sessionmaker[Session]:
-    return create_session_factory(engine)
 
 
 class TestSqlAlchemyUnitOfWork(UnitOfWorkContract):
@@ -76,45 +57,6 @@ def _stored(uow: UnitOfWork) -> tuple[_Record, ...]:
         return uow.ledger_entries.list_all() + uow.settlements.list_all()
 
 
-@dataclass(frozen=True)
-class _ConcurrentUnitOfWork:
-    """Unit of work whose sessions all use one known connection (backend `pid`)."""
-
-    uow: SqlAlchemyUnitOfWork
-    pid: int
-
-
-@pytest.fixture
-def concurrent(engine: Engine) -> Iterator[_ConcurrentUnitOfWork]:
-    """Second unit of work pinned to one connection, so its backend pid is known.
-
-    Bound to a `Connection` instead of the engine only to learn the pid; the behavior under
-    test (repositories and unit of work) is the same as with `create_session_factory`.
-    """
-    with engine.connect() as conn:
-        pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
-        conn.commit()
-        factory = sessionmaker(bind=conn, close_resets_only=False)
-        yield _ConcurrentUnitOfWork(SqlAlchemyUnitOfWork(factory), pid)
-
-
-def _wait_until_backend_waits_on_a_lock(engine: Engine, pid: int) -> None:
-    """Block until the backend `pid` (the second transaction) is waiting on a lock.
-
-    Proves the second transaction really reached the database and is blocked by the first
-    one's uncommitted row, instead of running after the first one finished.
-    """
-    deadline = time.monotonic() + _LOCK_WAIT_TIMEOUT_SECONDS
-    query = text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid")
-    while time.monotonic() < deadline:
-        # A new connection per poll: pg_stat_activity is a per-transaction snapshot.
-        with engine.connect() as conn:
-            if conn.execute(query, {"pid": pid}).scalar_one_or_none() == "Lock":
-                return
-        time.sleep(0.05)
-    pytest.fail("the concurrent transaction never blocked on the first one")
-
-
 _ENTRY = make_ledger_entry()
 _SETTLEMENT = make_settlement()
 
@@ -125,7 +67,7 @@ _SETTLEMENT = make_settlement()
 def test_rn21_concurrent_identical_insert_is_a_noop(
     engine: Engine,
     session_factory: sessionmaker[Session],
-    concurrent: _ConcurrentUnitOfWork,
+    concurrent: ConcurrentUnitOfWork,
     record: _Record,
 ) -> None:
     # Arrange
@@ -135,10 +77,10 @@ def test_rn21_concurrent_identical_insert_is_a_noop(
         with first:
             _add(first, record)
             pending = executor.submit(_commit, concurrent.uow, record)
-            _wait_until_backend_waits_on_a_lock(engine, concurrent.pid)
+            wait_until_backend_waits_on_a_lock(engine, concurrent.pid)
             first.commit()
         # Assert: no unique violation leaks, and a single row exists
-        pending.result(timeout=_RESULT_TIMEOUT_SECONDS)
+        pending.result(timeout=RESULT_TIMEOUT_SECONDS)
     assert _stored(first) == (record,)
 
 
@@ -152,7 +94,7 @@ def test_rn21_concurrent_identical_insert_is_a_noop(
 def test_rn21_concurrent_insert_with_different_content_raises_conflict(
     engine: Engine,
     session_factory: sessionmaker[Session],
-    concurrent: _ConcurrentUnitOfWork,
+    concurrent: ConcurrentUnitOfWork,
     record: _Record,
     different: _Record,
 ) -> None:
@@ -163,11 +105,11 @@ def test_rn21_concurrent_insert_with_different_content_raises_conflict(
         with first:
             _add(first, record)
             pending = executor.submit(_commit, concurrent.uow, different)
-            _wait_until_backend_waits_on_a_lock(engine, concurrent.pid)
+            wait_until_backend_waits_on_a_lock(engine, concurrent.pid)
             first.commit()
         # Assert
         with pytest.raises(ConflictingRecordError):
-            pending.result(timeout=_RESULT_TIMEOUT_SECONDS)
+            pending.result(timeout=RESULT_TIMEOUT_SECONDS)
     assert _stored(first) == (record,)
 
 
@@ -181,7 +123,7 @@ def test_rn21_concurrent_insert_with_different_content_raises_conflict(
 def test_rn21_concurrent_insert_is_stored_when_the_first_transaction_rolls_back(
     engine: Engine,
     session_factory: sessionmaker[Session],
-    concurrent: _ConcurrentUnitOfWork,
+    concurrent: ConcurrentUnitOfWork,
     record: _Record,
     different: _Record,
 ) -> None:
@@ -192,9 +134,9 @@ def test_rn21_concurrent_insert_is_stored_when_the_first_transaction_rolls_back(
         with first:
             _add(first, record)
             pending = executor.submit(_commit, concurrent.uow, different)
-            _wait_until_backend_waits_on_a_lock(engine, concurrent.pid)
+            wait_until_backend_waits_on_a_lock(engine, concurrent.pid)
         # Assert
-        pending.result(timeout=_RESULT_TIMEOUT_SECONDS)
+        pending.result(timeout=RESULT_TIMEOUT_SECONDS)
     assert _stored(first) == (different,)
 
 

@@ -3,7 +3,7 @@
 Renders the DDL of the hand-written migration and checks the named constraints, plus the
 `env.py` behavior (URL from `DATABASE_URL`) and the refused downgrade.
 
-Rules: RN-02, RN-04, RN-05, RN-17, RN-21, RN-34, RN-41.
+Rules: RN-02, RN-04, RN-05, RN-17, RN-20, RN-21, RN-34, RN-41.
 """
 
 from io import StringIO
@@ -55,13 +55,19 @@ def upgrade_sql(monkeypatch: pytest.MonkeyPatch) -> str:
         "CONSTRAINT ck_contracts_currency_iso_4217 CHECK (currency ~ '^[A-Z]{3}$')",
         "CONSTRAINT ck_ledger_entries_currency_iso_4217 CHECK (currency ~ '^[A-Z]{3}$')",
         "CONSTRAINT ck_settlements_currency_iso_4217 CHECK (currency ~ '^[A-Z]{3}$')",
+        # RN-20
+        "CONSTRAINT uq_batches_content_hash UNIQUE (content_hash)",
+        "CONSTRAINT ck_batches_content_hash_sha256_hex CHECK (content_hash ~ '^[0-9a-f]{64}$')",
+        "CONSTRAINT ck_batches_batch_type_valid "
+        "CHECK (batch_type IN ('SETTLEMENTS', 'LEDGER_ENTRIES'))",
         # Surrogate keys
+        "CONSTRAINT pk_batches PRIMARY KEY (id)",
         "CONSTRAINT pk_contracts PRIMARY KEY (id)",
         "CONSTRAINT pk_ledger_entries PRIMARY KEY (id)",
         "CONSTRAINT pk_settlements PRIMARY KEY (id)",
     ],
 )
-def test_rn02_rn04_rn05_rn17_rn21_rn41_upgrade_declares_named_constraint(
+def test_rn02_rn04_rn05_rn17_rn20_rn21_rn41_upgrade_declares_named_constraint(
     upgrade_sql: str, fragment: str
 ) -> None:
     # Assert
@@ -85,8 +91,8 @@ def test_rn41_upgrade_uses_fixed_numeric_storage(upgrade_sql: str, fragment: str
     assert fragment in upgrade_sql
 
 
-@pytest.mark.parametrize("table", ["contracts", "ledger_entries", "settlements"])
-def test_rn02_rn04_rn05_rn17_rn41_model_checks_match_the_migration(
+@pytest.mark.parametrize("table", ["contracts", "ledger_entries", "settlements", "batches"])
+def test_rn02_rn04_rn05_rn17_rn20_rn41_model_checks_match_the_migration(
     upgrade_sql: str, table: str
 ) -> None:
     # Arrange: autogenerate does not compare CHECK expressions, so compare them here
@@ -112,6 +118,22 @@ def test_rn34_downgrade_refuses_to_drop_financial_data(monkeypatch: pytest.Monke
     # Act / Assert
     with pytest.raises(RuntimeError, match="would destroy financial records"):
         command.downgrade(_config(StringIO()), "0001:base", sql=True)
+
+
+def test_rn20_upgrade_creates_the_batches_table_with_required_columns(upgrade_sql: str) -> None:
+    # Assert
+    assert "CREATE TABLE batches (" in upgrade_sql
+    assert "source VARCHAR NOT NULL" in upgrade_sql
+    assert "batch_type VARCHAR NOT NULL" in upgrade_sql
+    assert "content_hash VARCHAR(64) NOT NULL" in upgrade_sql
+
+
+def test_rn34_downgrade_of_0002_refuses_to_drop_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setenv("DATABASE_URL", _DUMMY_URL)
+    # Act / Assert
+    with pytest.raises(RuntimeError, match=r"would destroy financial records \(batches\)"):
+        command.downgrade(_config(StringIO()), "0002:0001", sql=True)
 
 
 def test_env_requires_database_url(monkeypatch: pytest.MonkeyPatch) -> None:

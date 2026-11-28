@@ -88,14 +88,14 @@ uv run alembic upgrade head          # aplica as migrações
 uv run alembic upgrade head --sql    # apenas exibe o SQL, sem conectar
 ```
 
-A migração inicial não tem `downgrade`: reverter destruiria registros financeiros (RN-34).
+As migrações não têm `downgrade`: reverter destruiria registros financeiros (RN-34).
 
 ## Roadmap
 
 - [x] 1. Regras de negócio, arquitetura, ADRs, skills e agentes
 - [x] 2. Value object `Money` e tipos de domínio
 - [x] 3. Motor de conciliação (domínio puro)
-- [ ] 4. Persistência e migrações
+- [x] 4. Persistência e migrações
 - [ ] 5. Importação CSV idempotente
 - [ ] 6. API REST
 - [ ] 7. Auditoria com hash encadeado e estorno/ajuste

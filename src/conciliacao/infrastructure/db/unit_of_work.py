@@ -6,6 +6,7 @@ from typing import Self
 from sqlalchemy.orm import Session, sessionmaker
 
 from conciliacao.infrastructure.db.repositories import (
+    SqlAlchemyBatchRepository,
     SqlAlchemyContractRepository,
     SqlAlchemyLedgerEntryRepository,
     SqlAlchemySettlementRepository,
@@ -20,12 +21,14 @@ class _Transaction:
         self.ledger_entries = SqlAlchemyLedgerEntryRepository(session)
         self.settlements = SqlAlchemySettlementRepository(session)
         self.contracts = SqlAlchemyContractRepository(session)
+        self.batches = SqlAlchemyBatchRepository(session)
 
     def close_repositories(self) -> None:
         """Make references to the repositories kept after the block fail fast."""
         self.ledger_entries.close()
         self.settlements.close()
         self.contracts.close()
+        self.batches.close()
 
 
 class SqlAlchemyUnitOfWork:
@@ -61,6 +64,11 @@ class SqlAlchemyUnitOfWork:
     def contracts(self) -> SqlAlchemyContractRepository:
         """Contracts of the current transaction."""
         return self._require_transaction().contracts
+
+    @property
+    def batches(self) -> SqlAlchemyBatchRepository:
+        """Imported batches of the current transaction."""
+        return self._require_transaction().batches
 
     def __enter__(self) -> Self:
         if self._transaction is not None:

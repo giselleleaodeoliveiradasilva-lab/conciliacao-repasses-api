@@ -8,6 +8,7 @@ never leave the infrastructure.
 from types import TracebackType
 from typing import Protocol, Self
 
+from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
 
@@ -64,6 +65,26 @@ class ContractRepository(Protocol):
         ...
 
 
+class BatchRepository(Protocol):
+    """Imported batches, unique by ``content_hash`` (RN-20, ADR-0005)."""
+
+    def add(self, batch: Batch) -> bool:
+        """Store `batch` unless a batch with the same `content_hash` already exists (RN-20).
+
+        The stored batch is never overwritten. Under concurrency, a batch with the same hash
+        being written by another transaction makes this call wait for it: if it commits,
+        `batch` is not stored; if it rolls back, `batch` is stored.
+
+        Returns:
+            ``True`` if `batch` was stored; ``False`` if a batch with its hash exists.
+        """
+        ...
+
+    def find_by_hash(self, content_hash: str) -> Batch | None:
+        """Return the batch with `content_hash`, or ``None`` if there is none (RN-20)."""
+        ...
+
+
 class UnitOfWork(Protocol):
     """One transaction over the repositories (skill `padrao-api-persistencia` §2).
 
@@ -87,6 +108,11 @@ class UnitOfWork(Protocol):
     @property
     def contracts(self) -> ContractRepository:
         """Contracts of the current transaction."""
+        ...
+
+    @property
+    def batches(self) -> BatchRepository:
+        """Imported batches of the current transaction."""
         ...
 
     def __enter__(self) -> Self:

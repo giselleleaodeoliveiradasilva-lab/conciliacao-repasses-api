@@ -80,3 +80,12 @@ class ConflictingRecordError(DomainError):
     for settlements. The stored record is never overwritten; raised inside a unit of work,
     it makes the whole batch be rolled back. Mapped to HTTP 409 at the API boundary.
     """
+
+
+class InvalidBatchError(DomainError):
+    """A batch is invalid (RN-20).
+
+    E.g. records of another type or of another source than the batch, a batch without
+    records (header only), a content hash that is not a lowercase SHA-256 hex digest, or
+    content that is not text split into fields.
+    """

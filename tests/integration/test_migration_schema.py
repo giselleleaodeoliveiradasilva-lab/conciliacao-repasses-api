@@ -1,7 +1,8 @@
 """``alembic upgrade head`` on an empty PostgreSQL 17 creates the expected schema.
 
 Rules: RN-21 (unique constraints), RN-02/RN-04/RN-05/RN-17/RN-41 (check constraints),
-RN-34 (no cascading deletes, downgrade refused).
+RN-34 (no cascading deletes, downgrade refused), RN-20 (``batches``: unique content hash,
+hash format and batch type checks).
 """
 
 import pytest
@@ -16,13 +17,13 @@ from tests.integration.conftest import alembic_config
 pytestmark = pytest.mark.integration
 
 
-def test_rn21_rn41_upgrade_head_creates_the_three_financial_tables(
+def test_rn20_rn21_rn41_upgrade_head_creates_the_financial_tables(
     connection: Connection,
 ) -> None:
     # Act
     tables = set(inspect(connection).get_table_names())
     # Assert
-    assert tables == {"alembic_version", "contracts", "ledger_entries", "settlements"}
+    assert tables == {"alembic_version", "contracts", "ledger_entries", "settlements", "batches"}
 
 
 @pytest.mark.parametrize(
@@ -51,9 +52,10 @@ def test_rn21_rn41_upgrade_head_creates_the_three_financial_tables(
                 "ck_settlements_gross_amount_positive",
             },
         ),
+        ("batches", {"ck_batches_content_hash_sha256_hex", "ck_batches_batch_type_valid"}),
     ],
 )
-def test_rn02_rn04_rn05_rn17_rn41_upgrade_head_creates_named_check_constraints(
+def test_rn02_rn04_rn05_rn17_rn20_rn41_upgrade_head_creates_named_check_constraints(
     connection: Connection, table: str, names: set[str]
 ) -> None:
     # Act
@@ -71,9 +73,10 @@ def test_rn02_rn04_rn05_rn17_rn41_upgrade_head_creates_named_check_constraints(
             [("uq_ledger_entries_source_transaction_id", ["source", "transaction_id"])],
         ),
         ("settlements", [("uq_settlements_source_settlement_id", ["source", "settlement_id"])]),
+        ("batches", [("uq_batches_content_hash", ["content_hash"])]),
     ],
 )
-def test_rn21_upgrade_head_creates_named_unique_constraints(
+def test_rn20_rn21_upgrade_head_creates_named_unique_constraints(
     connection: Connection, table: str, expected: list[tuple[str, list[str]]]
 ) -> None:
     # Act
@@ -114,6 +117,6 @@ def test_rn34_downgrade_is_refused_and_keeps_the_schema(
     # Act / Assert
     with pytest.raises(RuntimeError, match="would destroy financial records"):
         command.downgrade(alembic_config(), "base")
-    assert {"contracts", "ledger_entries", "settlements"} <= set(
+    assert {"contracts", "ledger_entries", "settlements", "batches"} <= set(
         inspect(connection).get_table_names()
     )

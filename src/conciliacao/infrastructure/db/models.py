@@ -1,7 +1,7 @@
 """SQLAlchemy 2.x models of the financial tables (ADR-0003).
 
-Columns mirror the domain entities `Contract`, `LedgerEntry` and `Settlement`, plus a
-surrogate primary key. Integrity rules that matter are also enforced by named database
+Columns mirror the domain entities `Contract`, `LedgerEntry`, `Settlement` and `Batch`, plus
+a surrogate primary key. Integrity rules that matter are also enforced by named database
 constraints (skill `padrao-api-persistencia` §2):
 
 - RN-21: ``UNIQUE (source, transaction_id)`` on ledger entries and
@@ -16,10 +16,13 @@ constraints (skill `padrao-api-persistencia` §2):
 - RN-04/RN-05: ``0 <= fee_rate < 1``, ``fixed_fee >= 0`` and ``amount_tolerance >= 0``;
 - RN-17: ``settlement_days >= 0`` and ``date_tolerance_days >= 0``;
 - RN-02: ``currency ~ '^[A-Z]{3}$'`` in every table;
+- RN-20: ``UNIQUE (content_hash)`` on batches, ``content_hash ~ '^[0-9a-f]{64}$'`` and
+  ``batch_type`` restricted to the `BatchType` values;
 - RN-34: no foreign key deletes in cascade (there are no foreign keys in these tables).
 
-The constraint SQL is duplicated, on purpose, in the hand-written migration
-``migrations/versions/0001_financial_tables.py``; keep both in sync.
+The constraint SQL is duplicated, on purpose, in the hand-written migrations
+``migrations/versions/0001_financial_tables.py`` and ``0002_batches.py``; keep them in sync
+(the offline migration tests compare every CHECK of these models with the migration SQL).
 """
 
 from datetime import date
@@ -38,6 +41,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from conciliacao.domain.batch import BatchType
+
 NAMING_CONVENTION = {
     "pk": "pk_%(table_name)s",
     "uq": "uq_%(table_name)s_%(column_0_N_name)s",
@@ -53,6 +58,7 @@ FEE_RATE = Numeric(9, 6, asdecimal=True)
 CURRENCY = String(3)
 
 _CURRENCY_FORMAT = "currency ~ '^[A-Z]{3}$'"  # RN-02: format only, case-sensitive
+_BATCH_TYPE_VALUES = ", ".join(f"'{member.value}'" for member in BatchType)
 
 
 class Base(DeclarativeBase):
@@ -127,3 +133,22 @@ class SettlementModel(Base):
     net_amount: Mapped[Decimal] = mapped_column(MONEY)
     gross_amount: Mapped[Decimal | None] = mapped_column(MONEY)
     currency: Mapped[str] = mapped_column(CURRENCY)
+
+
+class BatchModel(Base):
+    """Row of ``batches``: one imported batch, identified by its content hash (RN-20).
+
+    ``batch_type`` stores the `BatchType` value; the CHECK lists exactly the enum values.
+    """
+
+    __tablename__ = "batches"
+    __table_args__ = (
+        UniqueConstraint("content_hash"),
+        CheckConstraint("content_hash ~ '^[0-9a-f]{64}$'", name="content_hash_sha256_hex"),
+        CheckConstraint(f"batch_type IN ({_BATCH_TYPE_VALUES})", name="batch_type_valid"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    source: Mapped[str] = mapped_column(String)
+    batch_type: Mapped[str] = mapped_column(String)
+    content_hash: Mapped[str] = mapped_column(String(64))

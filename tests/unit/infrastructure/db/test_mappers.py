@@ -3,7 +3,8 @@
 Rules: RN-01/RN-02 (amounts stay `Decimal` with their currency), RN-04/RN-05/RN-06/RN-17
 (every contract term survives the mapping), RN-05 (optional informative settlement gross
 amount), RN-41 (entities are rebuilt through the domain constructors, so they are
-revalidated on the way back).
+revalidated on the way back), RN-20 (batch source, type and content hash survive the
+mapping and are revalidated).
 """
 
 from datetime import date
@@ -11,9 +12,11 @@ from decimal import Decimal
 
 import pytest
 
+from conciliacao.domain.batch import Batch, BatchType
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import (
+    InvalidBatchError,
     InvalidContractError,
     InvalidCurrencyError,
     InvalidFeeRateError,
@@ -22,6 +25,8 @@ from conciliacao.domain.errors import (
 )
 from conciliacao.domain.money import Money
 from conciliacao.infrastructure.db.mappers import (
+    batch_from_model,
+    batch_to_model,
     contract_from_model,
     contract_to_model,
     ledger_entry_from_model,
@@ -29,7 +34,12 @@ from conciliacao.infrastructure.db.mappers import (
     settlement_from_model,
     settlement_to_model,
 )
-from conciliacao.infrastructure.db.models import ContractModel, LedgerEntryModel, SettlementModel
+from conciliacao.infrastructure.db.models import (
+    BatchModel,
+    ContractModel,
+    LedgerEntryModel,
+    SettlementModel,
+)
 from tests.builders import brl, make_contract, make_ledger_entry, make_settlement
 
 
@@ -331,3 +341,54 @@ def test_rn41_settlement_from_model_revalidates_required_fields() -> None:
     # Act / Assert
     with pytest.raises(InvalidSettlementError, match="settlement_id"):
         settlement_from_model(model)
+
+
+# ---------------------------------------------------------------- Batch
+
+_HASH = "a2a653d2e232d14c8dfe8f9957077664ea1c24c9473f816b8c7bdb0b6e1f1248"
+
+
+def test_rn20_batch_to_model_copies_every_field_with_the_type_value() -> None:
+    # Arrange
+    batch = Batch(source="ACQUIRER_B", batch_type=BatchType.LEDGER_ENTRIES, content_hash=_HASH)
+    # Act
+    model = batch_to_model(batch)
+    # Assert
+    assert model.id is None
+    assert model.source == "ACQUIRER_B"
+    assert model.batch_type == "LEDGER_ENTRIES"
+    assert model.content_hash == _HASH
+
+
+@pytest.mark.parametrize("batch_type", list(BatchType))
+def test_rn20_batch_round_trip_returns_equal_batch(batch_type: BatchType) -> None:
+    # Arrange
+    batch = Batch(source="ACQUIRER_A", batch_type=batch_type, content_hash=_HASH)
+    # Act
+    result = batch_from_model(batch_to_model(batch))
+    # Assert
+    assert result == batch
+
+
+@pytest.mark.parametrize(
+    ("overrides", "field"),
+    [
+        pytest.param({"batch_type": "settlements"}, "batch_type", id="unknown-type"),
+        pytest.param({"content_hash": _HASH.upper()}, "content_hash", id="uppercase-hash"),
+        pytest.param({"source": " "}, "source", id="blank-source"),
+    ],
+)
+def test_rn20_batch_from_model_revalidates_every_field(
+    overrides: dict[str, object], field: str
+) -> None:
+    # Arrange
+    values: dict[str, object] = {
+        "source": "ACQUIRER_A",
+        "batch_type": "SETTLEMENTS",
+        "content_hash": _HASH,
+        **overrides,
+    }
+    model = BatchModel(**values)
+    # Act / Assert
+    with pytest.raises(InvalidBatchError, match=field):
+        batch_from_model(model)

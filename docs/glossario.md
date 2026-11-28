@@ -7,7 +7,7 @@ Os **valores dos status** permanecem em português também no código.
 |---|---|---|
 | Valor monetário | `Money` | Value object imutável `(amount: Decimal, currency: str)`, sempre com 2 casas decimais (RN-01, RN-02). |
 | Moeda | `currency` | Código alfabético ISO 4217 de 3 letras maiúsculas (ex.: `BRL`) (RN-02). |
-| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`, `InvalidContractError`, `InvalidFeeRateError`, `NonPositiveNetAmountError`, `ContractNotFoundError`, `AmbiguousContractError`, `InvalidLedgerEntryError`, `InvalidSettlementError`, `DuplicateLedgerEntryError`, `DuplicateSettlementError`, `DateOutOfRangeError`, `ConflictingRecordError`) (RN-42). |
+| Erro de domínio | `DomainError` | Base das exceções do domínio (ex.: `CurrencyMismatchError`, `InvalidAmountError`, `InvalidContractError`, `InvalidFeeRateError`, `NonPositiveNetAmountError`, `ContractNotFoundError`, `AmbiguousContractError`, `InvalidLedgerEntryError`, `InvalidSettlementError`, `DuplicateLedgerEntryError`, `DuplicateSettlementError`, `DateOutOfRangeError`, `ConflictingRecordError`, `InvalidBatchError`) (RN-42). |
 | Origem | `source` | Adquirente, gateway ou parceiro que liquida as transações. |
 | Contrato | `Contract` | Condições comerciais de uma origem: taxa, tarifa fixa, prazo, tolerâncias e vigência (RN-04, RN-06). |
 | Taxa percentual / comissão | `fee_rate` / `fee` | Fração cobrada sobre o valor bruto (ex.: `0.0199`). |
@@ -23,7 +23,13 @@ Os **valores dos status** permanecem em português também no código.
 | Chave de correspondência | `MatchKey` | Par `(source, transaction_id)`, ordenado campo a campo por comparação simples de `str` (RN-10, RN-16). |
 | Grupo de correspondência | `MatchGroup` | Lançamento interno (ou nenhum) e liquidações que compartilham uma `MatchKey`; ainda sem status (RN-10). |
 | Formato do grupo | `MatchShape` | `PAIR` (1:1), `LEDGER_ONLY` (lançamento sem liquidação), `SETTLEMENT_ONLY` (liquidação sem lançamento), `MULTIPLE_SETTLEMENTS` (mais de um `settlement_id`, com ou sem lançamento). Não é status (RN-10, RN-14). |
-| Lote | `Batch` | Conjunto de registros importados de uma vez, identificado por hash (RN-20). |
+| Lote | `Batch` | Referência imutável a um lote importado: `source`, `batch_type` e `content_hash` (e nada além disso). Identificado pelo hash; um lote por hash (RN-20). |
+| Tipo de lote | `BatchType` | `SETTLEMENTS` (liquidações) ou `LEDGER_ENTRIES` (lançamentos internos); um lote tem um único tipo (RN-20). |
+| Hash do lote | `content_hash` / `batch_content_hash` | `SHA-256` em hexadecimal minúsculo (64 caracteres) da origem entre aspas, `\n` e o conteúdo normalizado (cabeçalho incluído) em forma canônica, em UTF-8 (RN-20, [ADR-0010](adr/0010-serializacao-canonica-do-hash-de-lote.md)). |
+| Conteúdo normalizado | `normalize_rows` / `normalized_content` | Linhas já separadas em campos, com CRLF e CR isolado convertidos em `\n` dentro dos campos, apenas espaço (U+0020) e TAB (U+0009) removidos nas bordas (todo outro caractere é conteúdo; sem normalização Unicode) e linhas vazias finais (sem campos ou com um único campo vazio) removidas; serializadas com todo campo entre aspas (aspas internas duplicadas), campos unidos por `,` e linhas por `\n` (RN-20). |
+| Lote lido | `ParsedBatch` | Lote imutável pronto para importar: `source`, `batch_type`, `content_hash` e `records` (tupla não vazia de registros do tipo e da origem do lote) (RN-20). |
+| Lote inválido | `InvalidBatchError` | Erro de domínio para lote com registro de outro tipo ou de outra origem, sem registros, com hash fora do formato ou com conteúdo que não é texto separado em campos (RN-20, RN-42). |
+| Importar lote | `ImportBatch` | Caso de uso da aplicação: recebe um `ParsedBatch` e devolve `ImportBatchResult` (`batch` e `created`). Hash já existente → devolve o lote guardado com `created=False` e não grava nada; senão grava o lote e depois os registros em ordem de chave, numa única UoW. `ConflictingRecordError` se propaga e nada é gravado (RN-20, RN-21). |
 | Valor bruto | `gross_amount` | Valor da transação antes de descontos. |
 | Valor líquido | `net_amount` | Valor após comissão e tarifa (RN-04). |
 | Data prevista | `expected_date` | `data_transacao + D+N` (RN-17). |
@@ -41,5 +47,6 @@ Os **valores dos status** permanecem em português também no código.
 | Registro conflitante | `ConflictingRecordError` | Erro de domínio quando já existe registro com a mesma chave de negócio — `(source, transaction_id)` para lançamentos, `(source, settlement_id)` para liquidações — e conteúdo diferente (igualdade completa da entidade, incluindo o `gross_amount` opcional). Nada é sobrescrito e o lote inteiro é rejeitado; na API, `409` (RN-21, RN-42). |
 | Repositório de lançamentos / de liquidações | `LedgerEntryRepository` / `SettlementRepository` | Portas da aplicação (`typing.Protocol`) com `add` e `list_all`. `add` grava o registro inexistente, ignora o idêntico (no-op) e lança `ConflictingRecordError` para o diferente (RN-21). `list_all` devolve entidades de domínio em ordem de inserção (RN-16). |
 | Repositório de contratos | `ContractRepository` | Porta da aplicação com `add` e `list_all`; não há regra de identidade de contrato, então todo `add` grava. |
-| Unidade de trabalho | `UnitOfWork` | Porta da aplicação: gerenciador de contexto que expõe os três repositórios e `commit()` explícito; sair do `with` sem commit, ou por exceção, desfaz tudo o que não foi confirmado (RN-21). Usá-la (ou a um repositório obtido dela) fora do `with`, ou aninhar `with` na mesma instância, lança `RuntimeError`. |
+| Repositório de lotes | `BatchRepository` | Porta da aplicação com `add` (grava o lote se o hash não existir e devolve `True`; se existir, devolve `False` e não sobrescreve; na corrida, espera a outra transação) e `find_by_hash` (devolve o lote ou `None`) (RN-20). |
+| Unidade de trabalho | `UnitOfWork` | Porta da aplicação: gerenciador de contexto que expõe os repositórios (lançamentos, liquidações, contratos e lotes) e `commit()` explícito; sair do `with` sem commit, ou por exceção, desfaz tudo o que não foi confirmado (RN-21). Usá-la (ou a um repositório obtido dela) fora do `with`, ou aninhar `with` na mesma instância, lança `RuntimeError`. |
 | Relógio | `Clock` | Porta que fornece o instante atual, injetada (RN-16). |

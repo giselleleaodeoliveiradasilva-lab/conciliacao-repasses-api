@@ -2,7 +2,7 @@
 
 Rules: RN-41 (NUMERIC(18,2) for amounts, NUMERIC(9,6) for fee rates), RN-21 (named unique
 constraints), RN-02/RN-04/RN-05/RN-17/RN-41 (named check constraints), RN-34 (no cascading
-deletes).
+deletes), RN-20 (``batches``: unique content hash, hash format and batch type checks).
 """
 
 import pytest
@@ -15,11 +15,11 @@ def _table(name: str) -> Table:
     return Base.metadata.tables[name]
 
 
-def test_rn21_rn41_metadata_declares_only_the_three_financial_tables() -> None:
+def test_rn20_rn21_rn41_metadata_declares_only_the_financial_tables() -> None:
     # Act
     names = set(Base.metadata.tables)
     # Assert
-    assert names == {"contracts", "ledger_entries", "settlements"}
+    assert names == {"contracts", "ledger_entries", "settlements", "batches"}
 
 
 @pytest.mark.parametrize(
@@ -53,6 +53,7 @@ def test_rn41_monetary_and_rate_columns_use_fixed_numeric_storage(
         ("contracts", {"valid_until"}),
         ("ledger_entries", set()),
         ("settlements", {"gross_amount"}),
+        ("batches", set()),
     ],
 )
 def test_rn05_rn06_only_optional_domain_fields_are_nullable(
@@ -69,9 +70,10 @@ def test_rn05_rn06_only_optional_domain_fields_are_nullable(
     [
         ("ledger_entries", "uq_ledger_entries_source_transaction_id", ["source", "transaction_id"]),
         ("settlements", "uq_settlements_source_settlement_id", ["source", "settlement_id"]),
+        ("batches", "uq_batches_content_hash", ["content_hash"]),
     ],
 )
-def test_rn21_unique_constraints_are_named(table: str, name: str, columns: list[str]) -> None:
+def test_rn20_rn21_unique_constraints_are_named(table: str, name: str, columns: list[str]) -> None:
     # Act
     uniques = {
         constraint.name: [column.name for column in constraint.columns]
@@ -108,9 +110,15 @@ def test_rn21_unique_constraints_are_named(table: str, name: str, columns: list[
                 "ck_settlements_gross_amount_positive",
             },
         ),
+        (
+            "batches",
+            {"ck_batches_content_hash_sha256_hex", "ck_batches_batch_type_valid"},
+        ),
     ],
 )
-def test_rn02_rn04_rn05_rn17_rn41_check_constraints_are_named(table: str, names: set[str]) -> None:
+def test_rn02_rn04_rn05_rn17_rn20_rn41_check_constraints_are_named(
+    table: str, names: set[str]
+) -> None:
     # Act
     checks = {
         str(constraint.name)
@@ -121,9 +129,21 @@ def test_rn02_rn04_rn05_rn17_rn41_check_constraints_are_named(table: str, names:
     assert checks == names
 
 
-@pytest.mark.parametrize("table", ["contracts", "ledger_entries", "settlements"])
+@pytest.mark.parametrize("table", ["contracts", "ledger_entries", "settlements", "batches"])
 def test_rn34_no_foreign_key_deletes_in_cascade(table: str) -> None:
     # Act
     on_delete = {fk.ondelete for fk in _table(table).foreign_keys}
     # Assert: no FK at all in this increment, hence nothing can cascade
     assert on_delete == set()
+
+
+def test_rn20_batch_type_check_lists_exactly_the_enum_values() -> None:
+    # Arrange
+    (check,) = (
+        constraint
+        for constraint in _table("batches").constraints
+        if isinstance(constraint, CheckConstraint)
+        and constraint.name == "ck_batches_batch_type_valid"
+    )
+    # Act / Assert: a new BatchType member must also reach the database check
+    assert str(check.sqltext) == "batch_type IN ('SETTLEMENTS', 'LEDGER_ENTRIES')"

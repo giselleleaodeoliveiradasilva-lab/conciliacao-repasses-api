@@ -75,6 +75,14 @@ usuária na aprovação do incremento; os itens 3 (ordem pela PK), 4 (`flush` im
   ainda não tratado; a técnica depende do dialeto PostgreSQL (`ON CONFLICT`) e de `READ COMMITTED`;
   cada registro já existente custa uma leitura extra; a comparação é em Python, pela igualdade das
   entidades.
+- **Nota (incremento 5a):** a pendência do item 7 foi resolvida pela usuária com a gravação em ordem
+  determinística de chave (RN-20): o caso de uso `ImportBatch` grava o lote e depois os registros
+  ordenados por `(source, transaction_id)` ou `(source, settlement_id)`, então lotes concorrentes
+  adquirem os locks das chaves sobrepostas na mesma ordem e não formam ciclo de espera. O lote
+  (`batches`) usa a mesma técnica deste ADR: `INSERT ... ON CONFLICT (content_hash) DO NOTHING`
+  antes dos registros, de modo que um segundo import do mesmo lote espera o primeiro e termina como
+  "já existente". A decisão acima permanece; o deadlock só continua possível para quem gravar
+  chaves sobrepostas fora do `ImportBatch` e fora de ordem.
 - O que precisa ser verdade para revisitarmos esta decisão: troca de banco; necessidade de nível de
   isolamento mais forte; volume de reimportação que torne a leitura por registro um gargalo (gravação
   em lote); regra de identidade para contratos.

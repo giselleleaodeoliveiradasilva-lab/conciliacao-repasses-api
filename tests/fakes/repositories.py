@@ -1,14 +1,16 @@
 """In-memory repositories with the semantics of the SQLAlchemy ones.
 
 Parity, checked by `tests.contracts.unit_of_work_contract`, covers RN-21 (no-op, conflict,
-nothing overwritten), rollback, the guard against use outside the ``with`` block and the
-insertion read order (RN-16). It does NOT cover database constraints (CHECK, NUMERIC(18,2)
-overflow): those protect boundary validation (RN-41) and are tested only against PostgreSQL.
+nothing overwritten), RN-20 (one batch per content hash, never overwritten), rollback, the
+guard against use outside the ``with`` block and the insertion read order (RN-16). It does
+NOT cover database constraints (CHECK, NUMERIC(18,2) overflow): those protect boundary
+validation (RN-41) and are tested only against PostgreSQL.
 
 Records live in insertion-ordered collections handed over by `FakeUnitOfWork`, which keeps
 the committed state and discards uncommitted copies on rollback.
 """
 
+from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import ConflictingRecordError
@@ -80,3 +82,21 @@ class InMemoryContractRepository(_ClosableRepository):
     def list_all(self) -> tuple[Contract, ...]:
         self._require_open()
         return tuple(self.records)
+
+
+class InMemoryBatchRepository(_ClosableRepository):
+    """`BatchRepository` keyed by ``content_hash``; the stored batch is never overwritten."""
+
+    def __init__(self, records: dict[str, Batch]) -> None:
+        self.records = records
+
+    def add(self, batch: Batch) -> bool:
+        self._require_open()
+        if batch.content_hash in self.records:
+            return False
+        self.records[batch.content_hash] = batch
+        return True
+
+    def find_by_hash(self, content_hash: str) -> Batch | None:
+        self._require_open()
+        return self.records.get(content_hash)
