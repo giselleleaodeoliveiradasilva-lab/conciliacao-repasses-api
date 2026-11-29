@@ -71,3 +71,10 @@ dinheiro nunca é arredondado em silêncio (RN-01).
 - O que precisa ser verdade para revisitarmos esta decisão: surgir escrita no banco por outro caminho
   além dos repositórios/mapeadores; necessidade de ordenar no banco (paginação por chave); contratos
   sobrepostos frequentes em produção; adoção de outro banco.
+- Nota (incremento 6a, migração `0003`): o limite de 128 caracteres de `source`, `transaction_id`
+  e `settlement_id` (RN-41) existe também no banco, em todas as colunas desses identificadores, como
+  `CHECK (char_length(col) <= 128)` nomeado (`ck_<tabela>_<coluna>_max_length`), e não como
+  `VARCHAR(128)`: no PostgreSQL, `VARCHAR(n)` corta em silêncio os espaços finais excedentes (e
+  qualquer excesso num cast explícito), contrariando a regra de nunca truncar. `char_length` conta
+  caracteres (code points), como a validação da borda. Mesma linha deste ADR: migração escrita à
+  mão, `downgrade` recusado e expressões dos `CHECK` comparadas entre modelo e migração pelos testes.

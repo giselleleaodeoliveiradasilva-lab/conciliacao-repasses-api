@@ -39,7 +39,7 @@ from decimal import Decimal
 from typing import cast
 
 from conciliacao.domain.batch import BatchType, ParsedBatch, batch_content_hash, normalize_rows
-from conciliacao.domain.entities import LedgerEntry, Settlement
+from conciliacao.domain.entities import MAX_IDENTIFIER_LENGTH, LedgerEntry, Settlement
 from conciliacao.domain.errors import BatchValidationError, BatchValidationIssue, DomainError
 from conciliacao.domain.money import Money
 
@@ -50,6 +50,14 @@ _HEADER_LINE = 1
 
 MAX_ISSUES = 1000
 """Ceiling of listed issues (RN-41): one more stops the reading and adds a final item."""
+
+MAX_FIELDS = 32
+"""Maximum number of fields of a record, header included (RN-41).
+
+Checked by the tokenizer while it reads, so the fields beyond it are never materialized: the
+rest of the record is skipped in one regex step. Accepted files have at most 6 columns, so
+the limit never changes how an accepted file is split, nor its hash (ADR-0011).
+"""
 
 _TOO_MANY_ISSUES = "too many errors; further errors were not listed"
 _NUL = "\x00"  # U+0000: rejected in any field and in the source (RN-41)
@@ -76,9 +84,21 @@ _LINE_BREAK = re.compile(r"\r\n|\r|\n")
 # (about 1.3 GB for 10 million empty lines).
 _EMPTY_LINES = re.compile(r"[\r\n]+")
 
+# Rest of a record after its field limit, skipped without materializing it: any number of
+# `,field` steps with the same grammar `_iter_records` applies after a quote problem (a
+# quoted field, possibly followed by characters up to the next separator or line break, or
+# an unquoted field read up to the next separator or line break). Possessive, so a run of
+# millions of separators takes no backtracking state. It stops before a line break, at the
+# end of the text, or before `,"` that opens an unterminated quoted field.
+_REST_OF_RECORD = re.compile(r'(?:,(?:"(?>[^"]*+(?:""[^"]*+)*+)"[^,\r\n]*+|(?!")[^,\r\n]*+))*+')
+
 _UNTERMINATED_QUOTE = "unterminated quoted field"
 _AFTER_CLOSING_QUOTE = "unexpected character after a closing quote"
 _QUOTE_IN_UNQUOTED = "quote inside an unquoted field"
+
+
+def _too_many_fields(max_fields: int) -> str:
+    return f"record has more than {max_fields} fields"
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +132,7 @@ def _count_line_breaks(text: str, start: int, stop: int) -> int:
     )
 
 
-def _iter_records(text: str) -> Iterator[_RawRecord | _EmptyLines]:
+def _iter_records(text: str, max_fields: int = MAX_FIELDS) -> Iterator[_RawRecord | _EmptyLines]:
     """Split `text` lazily into records of fields, with the line where each one starts.
 
     An empty line is a record without fields, as the standard `csv` module reads it, so
@@ -121,6 +141,11 @@ def _iter_records(text: str) -> Iterator[_RawRecord | _EmptyLines]:
     step and no objects. After a quote problem the record is read to its end, so the
     following records keep their boundaries and lines; only an unterminated quote swallows
     the rest of the file. Lazy, so the caller can stop reading at the issue ceiling.
+
+    A record with more than `max_fields` fields keeps only the first `max_fields` and gets
+    a problem (unless it already has one); the rest of it is skipped without being
+    materialized, with the same grammar, so the boundaries and lines of the following
+    records do not change (RN-41).
     """
     pos, line, end = 0, 1, len(text)
     while pos < end:
@@ -156,6 +181,18 @@ def _iter_records(text: str) -> Iterator[_RawRecord | _EmptyLines]:
                     value, pos = value + rest.group(), rest.end()
             fields.append(value)
             if pos < end and text[pos] == ",":
+                if len(fields) == max_fields:
+                    problem = problem or _too_many_fields(max_fields)
+                    rest = _always_match(_REST_OF_RECORD, text, pos)
+                    # Outside quotes the skipped text has no line break, so every break
+                    # counted here is inside a quoted field, as in the loop above.
+                    line += _count_line_breaks(text, pos, rest.end())
+                    pos = rest.end()
+                    if pos < end and text[pos] == ",":
+                        # `,"` opening an unterminated quoted field: it takes the rest of
+                        # the file, as above.
+                        pos = end
+                    break
                 pos += 1
                 continue
             break
@@ -194,6 +231,19 @@ def _text(value: str) -> str:
     if not value.strip():
         raise _FieldError(_REQUIRED)
     return value
+
+
+_TOO_LONG_IDENTIFIER = f"identifier must not exceed {MAX_IDENTIFIER_LENGTH} characters"
+
+
+def _identifier(value: str) -> str:
+    # RN-41: at most 128 characters. `value` is already normalized (space/TAB stripped, as
+    # RN-20 does for the hash), which is exactly what the entity and the database receive;
+    # `len` counts code points, as PostgreSQL's `char_length`, never bytes.
+    text = _text(value)
+    if len(text) > MAX_IDENTIFIER_LENGTH:
+        raise _FieldError(_TOO_LONG_IDENTIFIER)
+    return text
 
 
 def _date(value: str) -> date:
@@ -284,7 +334,7 @@ class _Row:
 
 
 def _ledger_entry(source: str, row: _Row) -> LedgerEntry | None:
-    transaction_id = row.read("transaction_id", _text)
+    transaction_id = row.read("transaction_id", _identifier)
     transaction_date = row.read("transaction_date", _date)
     gross_amount = row.read("gross_amount", _amount)
     currency = row.read("currency", _currency)
@@ -305,8 +355,8 @@ def _ledger_entry(source: str, row: _Row) -> LedgerEntry | None:
 
 
 def _settlement(source: str, row: _Row) -> Settlement | None:
-    transaction_id = row.read("transaction_id", _text)
-    settlement_id = row.read("settlement_id", _text)
+    transaction_id = row.read("transaction_id", _identifier)
+    settlement_id = row.read("settlement_id", _identifier)
     settlement_date = row.read("settlement_date", _date)
     net_amount = row.read("net_amount", _amount)
     currency = row.read("currency", _currency)
@@ -350,10 +400,14 @@ def _source_issues(source: str) -> list[BatchValidationIssue]:
         issues.append(BatchValidationIssue(None, None, message))
     if _NUL in source:
         issues.append(BatchValidationIssue(None, None, "source must not contain a NUL character"))
+    if len(source) > MAX_IDENTIFIER_LENGTH:
+        # Counted as given: the source is not normalized (RN-20).
+        message = f"source must not exceed {MAX_IDENTIFIER_LENGTH} characters"
+        issues.append(BatchValidationIssue(None, None, message))
     return issues
 
 
-def _decode(raw: bytes) -> str:
+def _decode(raw: bytes | bytearray) -> str:
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError as error:
@@ -502,12 +556,16 @@ class _Reader:
 
 
 def parse_batch_csv(
-    raw: bytes, source: str, batch_type: BatchType, max_bytes: int = DEFAULT_MAX_BYTES
+    raw: bytes | bytearray,
+    source: str,
+    batch_type: BatchType,
+    max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> ParsedBatch:
     """Read a CSV batch file into a `ParsedBatch` (RN-20, RN-41).
 
     Args:
-        raw: The file content, as received.
+        raw: The file content, as received (`bytes`, or the `bytearray` the API read it
+            into, which is decoded the same way).
         source: Source of the batch and of every record; enters the hash as given.
         batch_type: Kind of records; defines the exact set of columns.
         max_bytes: Maximum size of `raw`, checked before decoding (default 10 MiB).

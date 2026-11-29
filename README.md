@@ -67,7 +67,7 @@ uv run pytest                                  # testes + cobertura (falha abaix
 uv run pytest tests/unit/domain --no-cov       # execução parcial local, sem checagem de cobertura
 ```
 
-Os testes de `tests/integration/` sobem um PostgreSQL com testcontainers (imagem fixada `postgres:17.6`,
+Os testes de `tests/integration/` e `tests/e2e/` sobem um PostgreSQL com testcontainers (imagem fixada `postgres:17.6`,
 definida em `tests/integration/docker_support.py`) e exigem Docker em execução.
 Sem Docker, eles são **pulados com o motivo exibido** no resumo do pytest (não passam em silêncio).
 Para exigir que rodem (por exemplo, antes de um commit ou na CI), defina `REQUIRE_DOCKER=1`:
@@ -111,9 +111,73 @@ transaction_id,transaction_date,gross_amount,currency
 TX-1001,2026-03-10,100.00,BRL
 ```
 
+Um registro (cabeçalho ou linha) tem no máximo 32 campos. `transaction_id`, `settlement_id` e a
+origem têm no máximo 128 caracteres (contados depois de remover espaço/TAB das bordas; a origem,
+como informada).
 Um arquivo inválido é rejeitado inteiro, com os problemas encontrados, até 1.000 (linha física, coluna e
 motivo) num `BatchValidationError`; nada é gravado. Reimportar o mesmo conteúdo (inclusive com CRLF,
 espaços nas bordas dos campos ou BOM) não grava nada (RN-20).
+
+### API HTTP
+
+> **Atenção: a API NÃO tem autenticação** (decisão do MVP). Não a exponha publicamente nem em rede
+> compartilhada sem uma camada de autenticação à frente (por exemplo, um proxy reverso ou gateway
+> que autentique as requisições).
+
+Com o banco migrado (seção anterior), suba a API informando `DATABASE_URL` (obrigatória: sem ela, a
+inicialização falha com mensagem explicativa):
+
+```bash
+export DATABASE_URL="postgresql+psycopg://usuario:senha@localhost:5432/conciliacao"
+uv run uvicorn conciliacao.api.main:app
+```
+
+O log de acesso do uvicorn registra a linha da requisição com a query, inclusive a `source`. Se
+isso não for desejado, desligue-o com `--no-access-log`; os logs JSON da própria API
+(`request_finished`, com método, caminho sem query, status e `correlation_id`) continuam:
+
+```bash
+uv run uvicorn conciliacao.api.main:app --no-access-log
+```
+
+Importar um lote (`POST /batches`): o corpo é o CSV cru, com `Content-Type: text/csv`; a origem e o
+tipo do lote (`settlements` ou `ledger_entries`) vão na query.
+
+```bash
+curl -i -X POST "http://127.0.0.1:8000/batches?source=ACQUIRER_A&batch_type=ledger_entries" \
+  -H "Content-Type: text/csv" \
+  --data-binary @lancamentos.csv
+```
+
+```http
+HTTP/1.1 201 Created
+content-type: application/json
+x-correlation-id: 6f1c2a9e-1b7d-4c3e-9a51-2f8d0b7e4c10
+
+{"source":"ACQUIRER_A","batch_type":"ledger_entries","content_hash":"<sha-256 do lote>","created":true}
+```
+
+| Situação | Status |
+|---|---|
+| Lote novo | `201`, `created: true` |
+| Mesmo conteúdo já importado (inclusive com CRLF, BOM ou espaços nas bordas) | `200`, `created: false`; nada é gravado (RN-20) |
+| Registro com a mesma chave e conteúdo diferente | `409`; nada é gravado (RN-21) |
+| Corpo acima de 10 MiB | `413` |
+| `Content-Type` diferente de `text/csv` | `415` |
+| Arquivo inválido | `422` com `errors: [{line, field, message}]` (RN-41) |
+| Query inválida (`source` ou `batch_type` ausente ou inválido, `source` com mais de 128 caracteres, parâmetro desconhecido ou repetido) | `422` |
+
+Os status `415` e `413` vêm antes de qualquer `422` da query.
+
+Erros seguem a RFC 9457 (`application/problem+json`, com `type`, `title`, `status`, `detail` e
+`instance`) e nunca repetem o conteúdo do arquivo. Toda resposta traz `X-Correlation-ID`, um UUID novo
+por requisição (um valor enviado pelo cliente é ignorado), que também aparece nos logs JSON. Um erro
+inesperado responde `500` genérico, sem detalhes internos, e fica no log com esse identificador.
+A documentação interativa fica em `http://127.0.0.1:8000/docs`.
+
+> **Pendente (RN-22):** o cabeçalho `Idempotency-Key` ainda **não** é suportado. Por decisão da
+> usuária, ele fica para o incremento 6c; até lá, é ignorado. Reenviar o mesmo arquivo continua seguro
+> pela idempotência do hash do lote (RN-20: `200`, nada gravado).
 
 ## Roadmap
 
@@ -122,6 +186,6 @@ espaços nas bordas dos campos ou BOM) não grava nada (RN-20).
 - [x] 3. Motor de conciliação (domínio puro)
 - [x] 4. Persistência e migrações
 - [x] 5. Importação CSV idempotente
-- [ ] 6. API REST
+- [ ] 6. API REST (6a — base da API e `POST /batches` — entregue)
 - [ ] 7. Auditoria com hash encadeado e estorno/ajuste
 - [ ] 8. Docker, CI e exemplos de uso

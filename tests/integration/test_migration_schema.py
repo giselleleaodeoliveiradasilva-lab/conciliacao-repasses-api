@@ -12,7 +12,7 @@ from alembic.migration import MigrationContext
 from sqlalchemy import Connection, inspect, text
 
 from conciliacao.infrastructure.db.models import Base
-from tests.integration.conftest import alembic_config
+from tests.postgres_fixtures import alembic_config
 
 pytestmark = pytest.mark.integration
 
@@ -38,11 +38,17 @@ def test_rn20_rn21_rn41_upgrade_head_creates_the_financial_tables(
                 "ck_contracts_amount_tolerance_non_negative",
                 "ck_contracts_settlement_days_non_negative",
                 "ck_contracts_date_tolerance_days_non_negative",
+                "ck_contracts_source_max_length",
             },
         ),
         (
             "ledger_entries",
-            {"ck_ledger_entries_currency_iso_4217", "ck_ledger_entries_gross_amount_positive"},
+            {
+                "ck_ledger_entries_currency_iso_4217",
+                "ck_ledger_entries_gross_amount_positive",
+                "ck_ledger_entries_source_max_length",
+                "ck_ledger_entries_transaction_id_max_length",
+            },
         ),
         (
             "settlements",
@@ -50,9 +56,19 @@ def test_rn20_rn21_rn41_upgrade_head_creates_the_financial_tables(
                 "ck_settlements_currency_iso_4217",
                 "ck_settlements_net_amount_positive",
                 "ck_settlements_gross_amount_positive",
+                "ck_settlements_source_max_length",
+                "ck_settlements_transaction_id_max_length",
+                "ck_settlements_settlement_id_max_length",
             },
         ),
-        ("batches", {"ck_batches_content_hash_sha256_hex", "ck_batches_batch_type_valid"}),
+        (
+            "batches",
+            {
+                "ck_batches_content_hash_sha256_hex",
+                "ck_batches_batch_type_valid",
+                "ck_batches_source_max_length",
+            },
+        ),
     ],
 )
 def test_rn02_rn04_rn05_rn17_rn20_rn41_upgrade_head_creates_named_check_constraints(
@@ -114,8 +130,8 @@ def test_rn34_downgrade_is_refused_and_keeps_the_schema(
 ) -> None:
     # Arrange
     monkeypatch.setenv("DATABASE_URL", database_url)
-    # Act / Assert
-    with pytest.raises(RuntimeError, match="would destroy financial records"):
+    # Act / Assert: the newest revision refuses first (each one refuses; messages differ)
+    with pytest.raises(RuntimeError, match=r"Downgrade of revision [0-9]{4} is not supported"):
         command.downgrade(alembic_config(), "base")
     assert {"contracts", "ledger_entries", "settlements", "batches"} <= set(
         inspect(connection).get_table_names()

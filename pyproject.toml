@@ -111,6 +111,32 @@ type = "forbidden"
 source_modules = ["conciliacao.domain"]
 forbidden_modules = ["fastapi", "pydantic", "pydantic_settings", "sqlalchemy", "alembic", "psycopg", "structlog"]
 
+# Only the composition root (api/app.py) and the entry point (api/main.py) import the
+# infrastructure and the persistence libraries. Every other module of `conciliacao.api`,
+# present or future, is covered without being listed: the source is the whole package and
+# only the imports of app/main are ignored (an unmatched ignore is an error, so they stay exact).
+[[tool.importlinter.contracts]]
+name = "API: só app.py e main.py importam infraestrutura e persistência"
+type = "forbidden"
+source_modules = ["conciliacao.api"]
+forbidden_modules = ["conciliacao.infrastructure", "sqlalchemy", "psycopg", "alembic"]
+ignore_imports = [
+    "conciliacao.api.app -> conciliacao.infrastructure.**",
+    "conciliacao.api.app -> sqlalchemy",
+    "conciliacao.api.main -> conciliacao.infrastructure.**",
+]
+
+# Closes the indirect path of the contract above: a module of `conciliacao.api` importing the
+# composition root would reach the infrastructure through it. Only the entry point may import it.
+# The source is `conciliacao.api.*` (every child, new ones included; subpackages as packages),
+# not `conciliacao.api`: a source containing the forbidden module is skipped by import-linter.
+[[tool.importlinter.contracts]]
+name = "API: só main.py importa a raiz de composição (app.py)"
+type = "forbidden"
+source_modules = ["conciliacao.api.*"]
+forbidden_modules = ["conciliacao.api.app"]
+ignore_imports = ["conciliacao.api.main -> conciliacao.api.app"]
+
 [[tool.importlinter.contracts]]
 name = "Aplicação não depende de framework nem ORM"
 type = "forbidden"

@@ -220,6 +220,8 @@ Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) 
 - Os erros de um arquivo são reportados juntos (`BatchValidationError`, com linha, campo e mensagem), até o teto de 1.000 erros: ao atingi-lo, a leitura para e um item final indica que há erros não listados. Nada é gravado. A linha é a linha física do arquivo onde o registro começa (cabeçalho = linha 1). Campo obrigatório inválido (inclusive só com espaços Unicode, como NBSP) rejeita o lote.
 - Na importação CSV, arquivo sem registros (apenas cabeçalho) é reportado como item de `BatchValidationError`.
 - O caractere NUL (U+0000) é rejeitado em qualquer campo e na origem, como item de `BatchValidationError`.
+- Um registro (cabeçalho ou linha de dados) tem no máximo 32 campos; acima disso, um item de `BatchValidationError` é reportado e o restante do registro é ignorado.
+- Os identificadores `source` (origem), `transaction_id` e `settlement_id` têm no máximo 128 caracteres. O limite é validado na borda (leitor CSV, como item de `BatchValidationError`; parâmetros da API, com `422`) e também no banco, como defesa.
 
 ### RN-42 — Erros tipados
 - O domínio lança exceções próprias, derivadas de uma base `DomainError`.

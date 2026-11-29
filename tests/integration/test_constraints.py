@@ -1,7 +1,8 @@
 """Each database constraint rejects what it must and accepts the limit values.
 
 Rules: RN-02 (currency format), RN-04/RN-05 (contract terms), RN-17 (day counts),
-RN-21 (uniqueness), RN-41 (positive amounts and NUMERIC(18,2) never truncated).
+RN-21 (uniqueness), RN-41 (positive amounts and NUMERIC(18,2) never truncated; identifiers
+up to 128 characters).
 """
 
 from datetime import date
@@ -12,7 +13,12 @@ import pytest
 from sqlalchemy import Connection, Table, func, insert, select
 from sqlalchemy.exc import DataError, IntegrityError
 
-from conciliacao.infrastructure.db.models import ContractModel, LedgerEntryModel, SettlementModel
+from conciliacao.infrastructure.db.models import (
+    BatchModel,
+    ContractModel,
+    LedgerEntryModel,
+    SettlementModel,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -20,6 +26,7 @@ _TABLES: dict[str, Table] = {
     "contracts": ContractModel.__table__,  # type: ignore[dict-item]
     "ledger_entries": LedgerEntryModel.__table__,  # type: ignore[dict-item]
     "settlements": SettlementModel.__table__,  # type: ignore[dict-item]
+    "batches": BatchModel.__table__,  # type: ignore[dict-item]
 }
 
 _VALID_ROWS: dict[str, dict[str, object]] = {
@@ -49,6 +56,11 @@ _VALID_ROWS: dict[str, dict[str, object]] = {
         "net_amount": Decimal("97.51"),
         "gross_amount": None,
         "currency": "BRL",
+    },
+    "batches": {
+        "source": "ACQUIRER_A",
+        "batch_type": "SETTLEMENTS",
+        "content_hash": "a2a653d2e232d14c8dfe8f9957077664ea1c24c9473f816b8c7bdb0b6e1f1248",
     },
 }
 
@@ -273,3 +285,61 @@ def test_rn01_rn41_database_silently_rounds_extra_decimal_places_on_direct_inser
     # Assert
     value = connection.execute(select(_TABLES[table].c[column])).scalar_one()
     assert value == stored
+
+
+# ---------------------------------------------------------------- identifiers (RN-41)
+
+_IDENTIFIER_COLUMNS = [
+    ("contracts", "source"),
+    ("ledger_entries", "source"),
+    ("ledger_entries", "transaction_id"),
+    ("settlements", "source"),
+    ("settlements", "transaction_id"),
+    ("settlements", "settlement_id"),
+    ("batches", "source"),
+]
+
+
+@pytest.mark.parametrize(("table", "column"), _IDENTIFIER_COLUMNS)
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param("T" * 129, id="129-ascii"), pytest.param("\u00e9" * 129, id="129-two-byte")],
+)
+def test_rn41_identifier_above_128_characters_is_rejected_by_the_database(
+    connection: Connection, table: str, column: str, value: str
+) -> None:
+    # Act: a direct insert, bypassing the boundary validation
+    with pytest.raises(IntegrityError) as exc_info:
+        _insert(connection, table, **{column: value})
+    # Assert: rejected by the named CHECK, never truncated
+    assert _violated_constraint(exc_info.value) == f"ck_{table}_{column}_max_length"
+
+
+@pytest.mark.parametrize(("table", "column"), _IDENTIFIER_COLUMNS)
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("T" * 128, id="128-ascii"),
+        pytest.param("\U0001f600" * 128, id="128-astral"),
+        pytest.param("T" * 127 + " ", id="128-trailing-space"),
+    ],
+)
+def test_rn41_identifier_of_128_characters_is_stored_unchanged(
+    connection: Connection, table: str, column: str, value: str
+) -> None:
+    # Act
+    _insert(connection, table, **{column: value})
+    # Assert: characters (code points), not bytes; stored exactly as given
+    stored = connection.execute(select(_TABLES[table].c[column])).scalar_one()
+    assert stored == value
+
+
+@pytest.mark.parametrize(("table", "column"), _IDENTIFIER_COLUMNS)
+def test_rn41_identifier_with_trailing_spaces_beyond_128_is_rejected_not_truncated(
+    connection: Connection, table: str, column: str
+) -> None:
+    # Act: VARCHAR(128) would silently cut excess spaces; the CHECK rejects them
+    with pytest.raises(IntegrityError) as exc_info:
+        _insert(connection, table, **{column: "T" * 128 + "   "})
+    # Assert
+    assert _violated_constraint(exc_info.value) == f"ck_{table}_{column}_max_length"

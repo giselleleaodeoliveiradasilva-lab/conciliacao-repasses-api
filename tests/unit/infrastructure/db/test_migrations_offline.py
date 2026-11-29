@@ -60,6 +60,17 @@ def upgrade_sql(monkeypatch: pytest.MonkeyPatch) -> str:
         "CONSTRAINT ck_batches_content_hash_sha256_hex CHECK (content_hash ~ '^[0-9a-f]{64}$')",
         "CONSTRAINT ck_batches_batch_type_valid "
         "CHECK (batch_type IN ('SETTLEMENTS', 'LEDGER_ENTRIES'))",
+        # RN-41: identifiers up to 128 characters (revision 0003)
+        "CONSTRAINT ck_contracts_source_max_length CHECK (char_length(source) <= 128)",
+        "CONSTRAINT ck_ledger_entries_source_max_length CHECK (char_length(source) <= 128)",
+        "CONSTRAINT ck_ledger_entries_transaction_id_max_length "
+        "CHECK (char_length(transaction_id) <= 128)",
+        "CONSTRAINT ck_settlements_source_max_length CHECK (char_length(source) <= 128)",
+        "CONSTRAINT ck_settlements_transaction_id_max_length "
+        "CHECK (char_length(transaction_id) <= 128)",
+        "CONSTRAINT ck_settlements_settlement_id_max_length "
+        "CHECK (char_length(settlement_id) <= 128)",
+        "CONSTRAINT ck_batches_source_max_length CHECK (char_length(source) <= 128)",
         # Surrogate keys
         "CONSTRAINT pk_batches PRIMARY KEY (id)",
         "CONSTRAINT pk_contracts PRIMARY KEY (id)",
@@ -134,6 +145,20 @@ def test_rn34_downgrade_of_0002_refuses_to_drop_batches(monkeypatch: pytest.Monk
     # Act / Assert
     with pytest.raises(RuntimeError, match=r"would destroy financial records \(batches\)"):
         command.downgrade(_config(StringIO()), "0002:0001", sql=True)
+
+
+def test_rn34_downgrade_of_0003_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setenv("DATABASE_URL", _DUMMY_URL)
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="Downgrade of revision 0003 is not supported"):
+        command.downgrade(_config(StringIO()), "0003:0002", sql=True)
+
+
+def test_rn41_identifier_columns_keep_their_type_and_are_not_truncated(upgrade_sql: str) -> None:
+    # Assert: the limit is a CHECK; VARCHAR(128) would silently cut excess trailing spaces
+    assert "VARCHAR(128)" not in upgrade_sql
+    assert "ALTER COLUMN" not in upgrade_sql
 
 
 def test_env_requires_database_url(monkeypatch: pytest.MonkeyPatch) -> None:

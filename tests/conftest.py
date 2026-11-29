@@ -17,3 +17,7 @@ settings.register_profile(
 )
 settings.register_profile("explore", derandomize=False)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "deterministic"))
+
+# PostgreSQL fixtures (testcontainers) shared by tests/integration and tests/e2e: one
+# session-scoped container for both; unit tests never request them.
+pytest_plugins = ["tests.postgres_fixtures"]

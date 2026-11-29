@@ -96,11 +96,17 @@ def test_rn20_rn21_unique_constraints_are_named(table: str, name: str, columns: 
                 "ck_contracts_amount_tolerance_non_negative",
                 "ck_contracts_settlement_days_non_negative",
                 "ck_contracts_date_tolerance_days_non_negative",
+                "ck_contracts_source_max_length",
             },
         ),
         (
             "ledger_entries",
-            {"ck_ledger_entries_currency_iso_4217", "ck_ledger_entries_gross_amount_positive"},
+            {
+                "ck_ledger_entries_currency_iso_4217",
+                "ck_ledger_entries_gross_amount_positive",
+                "ck_ledger_entries_source_max_length",
+                "ck_ledger_entries_transaction_id_max_length",
+            },
         ),
         (
             "settlements",
@@ -108,11 +114,18 @@ def test_rn20_rn21_unique_constraints_are_named(table: str, name: str, columns: 
                 "ck_settlements_currency_iso_4217",
                 "ck_settlements_net_amount_positive",
                 "ck_settlements_gross_amount_positive",
+                "ck_settlements_source_max_length",
+                "ck_settlements_transaction_id_max_length",
+                "ck_settlements_settlement_id_max_length",
             },
         ),
         (
             "batches",
-            {"ck_batches_content_hash_sha256_hex", "ck_batches_batch_type_valid"},
+            {
+                "ck_batches_content_hash_sha256_hex",
+                "ck_batches_batch_type_valid",
+                "ck_batches_source_max_length",
+            },
         ),
     ],
 )

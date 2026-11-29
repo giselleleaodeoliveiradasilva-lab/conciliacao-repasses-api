@@ -18,10 +18,15 @@ constraints (skill `padrao-api-persistencia` §2):
 - RN-02: ``currency ~ '^[A-Z]{3}$'`` in every table;
 - RN-20: ``UNIQUE (content_hash)`` on batches, ``content_hash ~ '^[0-9a-f]{64}$'`` and
   ``batch_type`` restricted to the `BatchType` values;
-- RN-34: no foreign key deletes in cascade (there are no foreign keys in these tables).
+- RN-34: no foreign key deletes in cascade (there are no foreign keys in these tables);
+- RN-41: ``source``, ``transaction_id`` and ``settlement_id`` have at most 128 characters,
+  as a defense behind the boundary validation: ``CHECK (char_length(col) <= 128)``, not
+  ``VARCHAR(128)``, which would silently truncate excess trailing spaces instead of
+  rejecting them (and silently truncates on an explicit cast).
 
 The constraint SQL is duplicated, on purpose, in the hand-written migrations
-``migrations/versions/0001_financial_tables.py`` and ``0002_batches.py``; keep them in sync
+``migrations/versions/0001_financial_tables.py``, ``0002_batches.py`` and
+``0003_identifier_max_length.py``; keep them in sync
 (the offline migration tests compare every CHECK of these models with the migration SQL).
 """
 
@@ -42,6 +47,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from conciliacao.domain.batch import BatchType
+from conciliacao.domain.entities import MAX_IDENTIFIER_LENGTH
 
 NAMING_CONVENTION = {
     "pk": "pk_%(table_name)s",
@@ -61,6 +67,13 @@ _CURRENCY_FORMAT = "currency ~ '^[A-Z]{3}$'"  # RN-02: format only, case-sensiti
 _BATCH_TYPE_VALUES = ", ".join(f"'{member.value}'" for member in BatchType)
 
 
+def _max_length(column: str) -> CheckConstraint:
+    """RN-41: at most 128 characters (code points: ``char_length``), rejected, never cut."""
+    return CheckConstraint(
+        f"char_length({column}) <= {MAX_IDENTIFIER_LENGTH}", name=f"{column}_max_length"
+    )
+
+
 class Base(DeclarativeBase):
     """Declarative base with the project naming convention."""
 
@@ -78,6 +91,7 @@ class ContractModel(Base):
         CheckConstraint("amount_tolerance >= 0", name="amount_tolerance_non_negative"),
         CheckConstraint("settlement_days >= 0", name="settlement_days_non_negative"),
         CheckConstraint("date_tolerance_days >= 0", name="date_tolerance_days_non_negative"),
+        _max_length("source"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -100,6 +114,8 @@ class LedgerEntryModel(Base):
         UniqueConstraint("source", "transaction_id"),
         CheckConstraint(_CURRENCY_FORMAT, name="currency_iso_4217"),
         CheckConstraint("gross_amount > 0", name="gross_amount_positive"),
+        _max_length("source"),
+        _max_length("transaction_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -123,6 +139,9 @@ class SettlementModel(Base):
         CheckConstraint(_CURRENCY_FORMAT, name="currency_iso_4217"),
         CheckConstraint("net_amount > 0", name="net_amount_positive"),
         CheckConstraint("gross_amount IS NULL OR gross_amount > 0", name="gross_amount_positive"),
+        _max_length("source"),
+        _max_length("transaction_id"),
+        _max_length("settlement_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -146,6 +165,7 @@ class BatchModel(Base):
         UniqueConstraint("content_hash"),
         CheckConstraint("content_hash ~ '^[0-9a-f]{64}$'", name="content_hash_sha256_hex"),
         CheckConstraint(f"batch_type IN ({_BATCH_TYPE_VALUES})", name="batch_type_valid"),
+        _max_length("source"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)

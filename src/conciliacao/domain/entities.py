@@ -11,6 +11,14 @@ from conciliacao.domain.errors import (
 )
 from conciliacao.domain.money import Money
 
+MAX_IDENTIFIER_LENGTH = 128
+"""Maximum length, in characters (code points), of `source`, `transaction_id` and
+`settlement_id` (RN-41).
+
+Validated at the boundary (CSV reader, API parameters) and by the database as a defense; not
+by the entities, as RN-41 places it. Single source for those layers.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class LedgerEntry:

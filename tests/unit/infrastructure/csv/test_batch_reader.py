@@ -21,12 +21,12 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 import conciliacao.infrastructure.csv.batch_reader as batch_reader
 from conciliacao.domain.batch import BatchType, ParsedBatch, batch_content_hash, normalize_rows
-from conciliacao.domain.entities import LedgerEntry, Settlement
+from conciliacao.domain.entities import MAX_IDENTIFIER_LENGTH, LedgerEntry, Settlement
 from conciliacao.domain.errors import (
     BatchValidationError,
     BatchValidationIssue,
@@ -588,17 +588,6 @@ def test_rn41_row_with_several_issues_is_cut_at_the_ceiling() -> None:
     assert issues[-1] == _TOO_MANY
 
 
-def test_rn41_header_with_thousands_of_unknown_columns_respects_the_ceiling() -> None:
-    # Arrange: 5001 empty (unknown) columns
-    raw = b"," * 5000 + b"\n"
-    # Act
-    issues = _issues(raw, BatchType.LEDGER_ENTRIES)
-    # Assert
-    assert len(issues) == 1001
-    assert issues[999] == BatchValidationIssue(1, None, "header column 1000 is not a known column")
-    assert issues[-1] == _TOO_MANY
-
-
 def test_rn41_empty_lines_in_the_middle_respect_the_ceiling() -> None:
     # Arrange: 5000 empty lines between two rows (lines 3..5002)
     raw = _csv(LEDGER_HEADER, LEDGER_ROW, *[""] * 5000, "TX-2,2026-03-10,1.00,BRL")
@@ -718,14 +707,21 @@ def _peak_memory_of_parsing(raw: bytes) -> tuple[ParsedBatch | BatchValidationEr
 
 
 def test_rn41_long_quoted_field_of_doubled_quotes_is_read_in_bounded_memory() -> None:
-    # Arrange: an id made of 1M escaped quotes
+    # Arrange: an id made of 1M escaped quotes; read in full by the tokenizer, then rejected
+    # by the 128-character limit of identifiers (RN-41)
     field = '"' + '""' * _DOUBLED_QUOTES + '"'
     raw = _csv(LEDGER_HEADER, f"{field},2026-03-10,100.00,BRL")
     # Act
     outcome, peak = _peak_memory_of_parsing(raw)
-    # Assert
-    assert isinstance(outcome, ParsedBatch)
-    assert outcome.records == (make_ledger_entry(transaction_id='"' * _DOUBLED_QUOTES),)
+    _, record = batch_reader._iter_records(raw.decode("utf-8"))
+    # Assert: the tokenizer unescapes the field to 1M quotes; the reader then rejects it
+    assert isinstance(record, batch_reader._RawRecord)
+    assert record.problem is None
+    assert record.fields[0] == '"' * _DOUBLED_QUOTES
+    assert isinstance(outcome, BatchValidationError)
+    assert outcome.issues == (
+        BatchValidationIssue(2, "transaction_id", "identifier must not exceed 128 characters"),
+    )
     assert peak < _MEMORY_BOUND
 
 
@@ -1271,9 +1267,13 @@ _SETTLEMENT_COLUMNS = (
 
 # Text that survives the RN-20 normalization unchanged and is a valid required field: no CR
 # (it would become LF), no NUL (rejected, RN-41), no space/TAB at the edges and not blank for
-# `str.strip()`.
+# `str.strip()`; at most 128 characters (RN-41).
 _ids = (
-    st.text(st.characters(exclude_categories=["Cs"], exclude_characters="\r\x00"), min_size=1)
+    st.text(
+        st.characters(exclude_categories=["Cs"], exclude_characters="\r\x00"),
+        min_size=1,
+        max_size=MAX_IDENTIFIER_LENGTH,
+    )
     .filter(lambda value: value == value.strip(" \t"))
     .filter(lambda value: value.strip() != "")
 )
@@ -1432,3 +1432,249 @@ def test_rn20_crlf_edge_spaces_bom_and_trailing_lines_give_the_same_batch(
     actual = parse_batch_csv(variant, source, BatchType.SETTLEMENTS)
     # Assert
     assert actual == expected
+
+
+# ================================================================ fields per record (RN-41)
+
+_TOO_MANY_FIELDS = "record has more than 32 fields"
+
+
+def _fields(count: int) -> str:
+    """An unquoted record with `count` fields (`f1,f2,...`)."""
+    return ",".join(f"f{n}" for n in range(1, count + 1))
+
+
+def test_rn41_field_limit_is_32() -> None:
+    # Assert
+    assert batch_reader.MAX_FIELDS == 32
+
+
+def test_rn41_data_record_with_exactly_32_fields_is_read_as_a_field_count_issue() -> None:
+    # Act / Assert: 32 is within the limit; the record only has the wrong number of fields
+    assert _ledger_issue(_fields(32)) == BatchValidationIssue(
+        2, None, "expected 4 fields, found 32"
+    )
+
+
+def test_rn41_data_record_with_33_fields_is_a_single_issue() -> None:
+    # Act / Assert
+    assert _ledger_issue(_fields(33)) == BatchValidationIssue(2, None, _TOO_MANY_FIELDS)
+
+
+def test_rn41_header_with_exactly_32_columns_is_checked_as_a_header() -> None:
+    # Arrange: the 4 known columns and 28 unknown ones (32 fields)
+    raw = _csv(LEDGER_HEADER + "," + _fields(28), LEDGER_ROW)
+    # Act
+    issues = _issues(raw, BatchType.LEDGER_ENTRIES)
+    # Assert: one issue per unknown column (columns 5..32), no field-limit issue
+    assert len(issues) == 28
+    assert issues[0] == BatchValidationIssue(1, None, "header column 5 is not a known column")
+    assert issues[-1] == BatchValidationIssue(1, None, "header column 32 is not a known column")
+
+
+def test_rn41_header_with_33_columns_is_one_issue_and_stops_the_reading() -> None:
+    # Arrange: the 4 known columns, 29 more, then rows that would each have an issue
+    raw = _csv(LEDGER_HEADER + "," + _fields(29), "TX-1,2026-03-10,0,BRL", _fields(40))
+    # Act / Assert
+    assert _issues(raw, BatchType.LEDGER_ENTRIES) == (
+        BatchValidationIssue(1, None, _TOO_MANY_FIELDS),
+    )
+
+
+def test_rn41_header_with_thousands_of_columns_is_one_issue() -> None:
+    # Arrange: 5001 empty columns
+    raw = b"," * 5000 + b"\n"
+    # Act / Assert
+    assert _issues(raw, BatchType.LEDGER_ENTRIES) == (
+        BatchValidationIssue(1, None, _TOO_MANY_FIELDS),
+    )
+
+
+def test_rn41_reading_recovers_after_a_record_above_the_field_limit() -> None:
+    # Arrange: line 3 has 40 fields, among the excess ones a quoted comma, a quoted field
+    # spanning lines 3..5 (CRLF and LF inside) and a malformed quote; line 6 has an issue
+    excess = '"a,b","x\r\ny\nz",c"d,' + _fields(4)
+    raw = _csv(LEDGER_HEADER, LEDGER_ROW, _fields(33) + "," + excess, "TX-2,2026-03-10,0,BRL")
+    # Act / Assert
+    assert _issues(raw, BatchType.LEDGER_ENTRIES) == (
+        BatchValidationIssue(3, None, _TOO_MANY_FIELDS),
+        BatchValidationIssue(6, "gross_amount", "amount must be greater than zero"),
+    )
+
+
+def test_rn41_quoted_field_followed_by_characters_after_the_limit_stays_in_the_record() -> None:
+    # Arrange: line 3 has 33 fields and then `"x"y` (a quote problem after the closing quote)
+    # and `z`: `y` belongs to the same field, so the record ends at the line break
+    raw = _csv(LEDGER_HEADER, LEDGER_ROW, _fields(33) + ',"x"y,z', "TX-2,2026-03-10,0,BRL")
+    # Act / Assert: no phantom record starting at `y`
+    assert _issues(raw, BatchType.LEDGER_ENTRIES) == (
+        BatchValidationIssue(3, None, _TOO_MANY_FIELDS),
+        BatchValidationIssue(4, "gross_amount", "amount must be greater than zero"),
+    )
+
+
+def test_rn41_record_above_the_limit_ending_in_cr_keeps_the_next_line() -> None:
+    # Arrange: records ended by lone CR; line 3 is above the limit, line 4 has an issue
+    raw = _csv(LEDGER_HEADER, LEDGER_ROW, _fields(50), "TX-2,2026-03-10,0,BRL", newline="\r")
+    # Act / Assert
+    assert _located(_issues(raw, BatchType.LEDGER_ENTRIES)) == [(3, None), (4, "gross_amount")]
+
+
+def test_rn41_unterminated_quote_after_the_field_limit_swallows_the_rest_of_the_file() -> None:
+    # Arrange: the excess part opens a quote that is never closed, as the grammar reads it
+    raw = _csv(LEDGER_HEADER, LEDGER_ROW, _fields(33) + ',"open', "TX-2,2026-03-10,0,BRL")
+    # Act / Assert: the following line is inside the unterminated field
+    assert _issues(raw, BatchType.LEDGER_ENTRIES) == (
+        BatchValidationIssue(3, None, _TOO_MANY_FIELDS),
+    )
+
+
+def test_rn41_first_quote_problem_wins_over_the_field_limit() -> None:
+    # Arrange: a quote problem in field 1 and 40 fields
+    raw = _csv(LEDGER_HEADER, 'a"b,' + _fields(39), "TX-2,2026-03-10,0,BRL")
+    # Act / Assert: still one issue for the record, and line 3 is read
+    assert _issues(raw, BatchType.LEDGER_ENTRIES) == (
+        BatchValidationIssue(2, None, "quote inside an unquoted field"),
+        BatchValidationIssue(3, "gross_amount", "amount must be greater than zero"),
+    )
+
+
+def test_rn41_fields_above_the_limit_are_not_materialized() -> None:
+    # Act
+    (record,) = batch_reader._iter_records(_fields(10_000))
+    # Assert: only the first 32 fields are kept
+    assert isinstance(record, batch_reader._RawRecord)
+    assert record.fields == tuple(f"f{n}" for n in range(1, 33))
+    assert record.problem == _TOO_MANY_FIELDS
+
+
+def test_rn41_line_with_millions_of_separators_is_rejected_in_bounded_memory() -> None:
+    # Arrange: a data line with 5 million `,` (about 5 MB, within the size limit); before
+    # the limit, every empty field was materialized (hundreds of MiB)
+    raw = _csv(LEDGER_HEADER, "," * 5_000_000)
+    # Act
+    outcome, peak = _peak_memory_of_parsing(raw)
+    # Assert
+    assert isinstance(outcome, BatchValidationError)
+    assert outcome.issues == (BatchValidationIssue(2, None, _TOO_MANY_FIELDS),)
+    assert peak < _MEMORY_BOUND
+
+
+_RECORD_CHARS = st.sampled_from(["a", ",", '"', "\n", "\r", "\r\n", '""'])
+
+
+@given(text=st.lists(_RECORD_CHARS, max_size=60).map("".join))
+# Quoted fields followed by characters in the excess part (quote problem after the limit),
+# also with line breaks inside the quotes, so the skip must keep them in the same field.
+@example(text='a,a,a,"x"y,z\na,a')
+@example(text='a,a,a,"x"y\r\na,"b\nc"d,a,a\na')
+@example(text='a,a,a,a,""a,"\r\n"",b\n"a')
+@example(text='a,a,a,"\n"a"b,a\ra')
+def test_rn20_rn41_field_limit_keeps_record_boundaries_and_lines(text: str) -> None:
+    # Arrange: a small limit, so random texts often exceed it; the reference has no limit
+    limit = 3
+    # Act
+    limited = list(batch_reader._iter_records(text, max_fields=limit))
+    reference = list(batch_reader._iter_records(text, max_fields=len(text) + 1))
+    # Assert: same events and lines; a record above the limit keeps its first fields and
+    # has a problem; every other record is split exactly as without the limit
+    assert [(type(e), e.line) for e in limited] == [(type(e), e.line) for e in reference]
+    for got, expected in zip(limited, reference, strict=True):
+        if isinstance(expected, batch_reader._RawRecord) and len(expected.fields) > limit:
+            assert isinstance(got, batch_reader._RawRecord)
+            assert got.fields == expected.fields[:limit]
+            assert got.problem is not None
+        else:
+            assert got == expected
+
+
+def test_rn20_bytearray_input_gives_the_same_batch_as_bytes() -> None:
+    # Arrange: the API hands the body over as the bytearray it was read into (no copy)
+    raw = b"\xef\xbb\xbf" + _csv(LEDGER_HEADER, LEDGER_ROW, "TX-2,2026-03-11,50.10,BRL")
+    # Act / Assert: same records and same hash
+    assert parse_batch_csv(bytearray(raw), SOURCE, BatchType.LEDGER_ENTRIES) == _ledger(raw)
+
+
+# ======================================================= identifiers up to 128 characters (RN-41)
+
+_TOO_LONG_ID = "identifier must not exceed 128 characters"
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        pytest.param("T" * 128, id="128-ascii"),
+        pytest.param("é" * 128, id="128-two-byte-code-points"),
+        pytest.param("\U0001f600" * 128, id="128-astral-code-points"),
+        pytest.param(" \t" + "T" * 128 + "\t ", id="128-after-stripping-space-and-tab"),
+    ],
+)
+def test_rn41_transaction_id_of_128_characters_is_accepted(identifier: str) -> None:
+    # Act: characters are code points, counted after the normalization (RN-20)
+    parsed = _ledger(_csv(LEDGER_HEADER, f"{identifier},2026-03-10,100.00,BRL"))
+    # Assert
+    assert parsed.records == (make_ledger_entry(transaction_id=identifier.strip(" \t")),)
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        pytest.param("T" * 129, id="129-ascii"),
+        pytest.param("é" * 129, id="129-two-byte-code-points"),
+        pytest.param("\U0001f600" * 129, id="129-astral-code-points"),
+    ],
+)
+def test_rn41_transaction_id_of_129_characters_is_an_issue(identifier: str) -> None:
+    # Act / Assert
+    assert _ledger_issue(f"{identifier},2026-03-10,100.00,BRL") == BatchValidationIssue(
+        2, "transaction_id", _TOO_LONG_ID
+    )
+
+
+def test_rn41_settlement_identifiers_above_128_characters_are_issues() -> None:
+    # Arrange: both identifiers with 129 characters, containing SENSITIVE
+    long_id = SENSITIVE + "X" * (129 - len(SENSITIVE))
+    raw = _csv(SETTLEMENT_HEADER, f"{long_id},{long_id},2026-03-12,97.51,BRL,100.00")
+    # Act
+    issues = _issues(raw, BatchType.SETTLEMENTS)
+    # Assert: one issue per column, no echo of the content
+    assert issues == (
+        BatchValidationIssue(2, "transaction_id", _TOO_LONG_ID),
+        BatchValidationIssue(2, "settlement_id", _TOO_LONG_ID),
+    )
+    assert SENSITIVE not in repr(issues)
+
+
+def test_rn41_settlement_identifiers_of_128_characters_are_accepted() -> None:
+    # Arrange
+    raw = _csv(SETTLEMENT_HEADER, f"{'T' * 128},{'S' * 128},2026-03-12,97.51,BRL,100.00")
+    # Act
+    parsed = _settlements(raw)
+    # Assert
+    assert parsed.records == (
+        make_settlement(
+            transaction_id="T" * 128, settlement_id="S" * 128, gross_amount=brl("100.00")
+        ),
+    )
+
+
+def test_rn41_source_of_128_characters_is_accepted() -> None:
+    # Act
+    parsed = _ledger(_csv(LEDGER_HEADER, LEDGER_ROW), source="A" * 128)
+    # Assert
+    assert parsed.source == "A" * 128
+
+
+def test_rn41_source_of_129_characters_is_a_source_issue() -> None:
+    # Act
+    with pytest.raises(BatchValidationError) as caught:
+        _ledger(_csv(LEDGER_HEADER, LEDGER_ROW), source="A" * 129)
+    # Assert
+    assert caught.value.issues == (
+        BatchValidationIssue(None, None, "source must not exceed 128 characters"),
+    )
+
+
+def test_rn41_identifier_limit_is_128() -> None:
+    # Assert
+    assert MAX_IDENTIFIER_LENGTH == 128

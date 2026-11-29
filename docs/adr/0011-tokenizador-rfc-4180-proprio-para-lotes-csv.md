@@ -74,6 +74,43 @@ agora leva cerca de 0,2 s e 24 MiB no parse completo). Evidência: o teste
 expressões (casamento, `span` e conteúdo) em todas as 21.845 cadeias de até 7 caracteres sobre
 `a`, `,`, `"` e LF, além dos testes de ida e volta com o `csv.reader` citados acima.
 
+### Nota: limite de 32 campos por registro (RN-41, incremento 6a; sem mudança na divisão de arquivos aceitos)
+A RN-41 passou a limitar um registro (cabeçalho ou linha de dados) a 32 campos (`MAX_FIELDS`).
+O tokenizador conta os campos enquanto lê: ao encontrar o 33º, marca o problema
+`record has more than 32 fields` (a menos que o registro já tenha um problema de aspas, que
+continua sendo o primeiro a valer), guarda só os 32 primeiros campos e pula o resto do registro
+num único passo de expressão regular possessiva, `_REST_OF_RECORD`, sem materializar os campos
+excedentes. Esse salto usa **a mesma gramática** do tokenizador depois de um problema de aspas
+(campo entre aspas, opcionalmente seguido de caracteres até o próximo separador ou quebra de
+linha; ou campo sem aspas lido até o próximo separador ou quebra de linha; `,"` sem fechamento
+engole o resto do arquivo). Por isso, as fronteiras e as linhas físicas dos registros seguintes não
+mudam. Evidência: o teste de propriedade
+`test_rn20_rn41_field_limit_keeps_record_boundaries_and_lines` compara, em textos aleatórios
+sobre `a`, `,`, `"`, CR, LF e CRLF, o tokenizador com limite 3 e sem limite: mesmos eventos e
+linhas; um registro acima do limite fica com os 3 primeiros campos e com problema; todos os demais
+são idênticos. O teste tem exemplos fixos (`@example`) de campo entre aspas seguido de caracteres no
+trecho excedente (`"x"y`, `""a`, `"b\nc"d`), inclusive com quebra de linha dentro das aspas,
+porque a geração aleatória não exercitava esse caso: sem o `[^,\r\n]*+` depois da aspa de
+fechamento em
+`_REST_OF_RECORD`, o salto pararia no `y` e criaria um registro fantasma. O teste determinístico
+`test_rn41_quoted_field_followed_by_characters_after_the_limit_stays_in_the_record` cobre o mesmo
+caso na leitura completa (linha 3 com 33 campos e `,"x"y,z`; linha 4 com erro: os itens são da
+linha 3 e da linha 4, sem item a mais).
+
+**Os hashes não mudam:** um arquivo aceito tem no máximo 6 colunas (o cabeçalho precisa ter
+exatamente o conjunto do tipo, e cada linha de dados, o mesmo número de campos do cabeçalho). Logo,
+todo registro de um arquivo aceito tem até 6 campos, nunca chega ao ramo do limite e é dividido
+exatamente como antes. Só registros com mais de 32 campos passam pelo salto, e eles já seriam
+rejeitados antes (cabeçalho com colunas a mais ou linha com número de campos diferente do
+cabeçalho); agora são rejeitados com um único item. Os testes de ida e volta com o
+`csv.reader` continuam valendo sem alteração.
+
+Desempenho medido (cabeçalho + uma linha com 10.485.705 `,`, dentro dos 10 MiB): **0,23 s e pico de
+10 MiB** (tracemalloc; o pico é o próprio texto decodificado), contra 7,6 s e 271 MiB antes. Variantes
+no trecho excedente, todas por volta de 0,1 a 0,3 s e 10 MiB: 3,5 milhões de `,""`, 3,5 milhões de
+`,a"` (aspas malformadas) e 2,6 milhões de campos entre aspas com quebra de linha, este com a
+numeração da linha seguinte correta.
+
 ## Consequências
 - Positivas: rejeição estrita de aspas malformadas (RN-41); linha física de início exata; o
   comportamento não depende de mudanças futuras do módulo `csv` da biblioteca padrão, que poderiam
