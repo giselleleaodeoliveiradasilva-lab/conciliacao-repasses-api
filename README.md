@@ -90,13 +90,38 @@ uv run alembic upgrade head --sql    # apenas exibe o SQL, sem conectar
 
 As migrações não têm `downgrade`: reverter destruiria registros financeiros (RN-34).
 
+### Layout dos arquivos CSV de lote
+
+UTF-8 (BOM opcional), cabeçalho obrigatório, separador `,`, aspas RFC 4180, datas `AAAA-MM-DD`,
+valores com ponto decimal e até 2 casas (`1500`, `1500.5`, `1500.50`), sempre `> 0`. A origem não é
+coluna: é informada na importação. As colunas podem vir em qualquer ordem (RN-41).
+
+Liquidações (`gross_amount` é opcional, como coluna ou como campo vazio):
+
+```csv
+transaction_id,settlement_id,settlement_date,net_amount,currency,gross_amount
+TX-1001,ST-9001,2026-03-12,97.51,BRL,100.00
+TX-1002,ST-9002,2026-03-12,48.60,BRL,
+```
+
+Lançamentos internos:
+
+```csv
+transaction_id,transaction_date,gross_amount,currency
+TX-1001,2026-03-10,100.00,BRL
+```
+
+Um arquivo inválido é rejeitado inteiro, com os problemas encontrados, até 1.000 (linha física, coluna e
+motivo) num `BatchValidationError`; nada é gravado. Reimportar o mesmo conteúdo (inclusive com CRLF,
+espaços nas bordas dos campos ou BOM) não grava nada (RN-20).
+
 ## Roadmap
 
 - [x] 1. Regras de negócio, arquitetura, ADRs, skills e agentes
 - [x] 2. Value object `Money` e tipos de domínio
 - [x] 3. Motor de conciliação (domínio puro)
 - [x] 4. Persistência e migrações
-- [ ] 5. Importação CSV idempotente
+- [x] 5. Importação CSV idempotente
 - [ ] 6. API REST
 - [ ] 7. Auditoria com hash encadeado e estorno/ajuste
 - [ ] 8. Docker, CI e exemplos de uso

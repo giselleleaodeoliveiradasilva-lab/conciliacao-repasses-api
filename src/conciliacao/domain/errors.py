@@ -3,6 +3,9 @@
 Every exception raised by the domain derives from `DomainError` and has a specific name.
 """
 
+from collections.abc import Iterable
+from dataclasses import dataclass
+
 
 class DomainError(Exception):
     """Base class for all domain errors (RN-42)."""
@@ -89,3 +92,66 @@ class InvalidBatchError(DomainError):
     records (header only), a content hash that is not a lowercase SHA-256 hex digest, or
     content that is not text split into fields.
     """
+
+
+@dataclass(frozen=True, slots=True)
+class BatchValidationIssue:
+    """One problem found while reading a batch file (RN-41).
+
+    Attributes:
+        line: Physical line of the file where the record starts (header line = 1), or
+            ``None`` for problems of the whole file (size, encoding, empty file, source).
+        field: Name of the column, or ``None`` for problems of the file, of the header or
+            of a whole line.
+        message: Reason of the problem. Never echoes the content of the file, which may hold
+            sensitive data.
+    """
+
+    line: int | None
+    field: str | None
+    message: str
+
+    def __str__(self) -> str:
+        location = [] if self.line is None else [f"line {self.line}"]
+        if self.field is not None:
+            location.append(f"field {self.field}")
+        return ": ".join([", ".join(location), self.message] if location else [self.message])
+
+
+_MAX_ISSUES_IN_MESSAGE = 20
+
+
+class BatchValidationError(DomainError):
+    """Every problem found in a batch file, reported together; nothing is stored (RN-41).
+
+    Attributes:
+        issues: The problems, in file order, as an immutable tuple (never empty). The
+            exception message lists at most the first 20; `issues` keeps all of them.
+
+    Raises:
+        ValueError: If built without any issue.
+    """
+
+    __slots__ = ("_issues",)
+
+    def __init__(self, issues: Iterable[BatchValidationIssue]) -> None:
+        collected = tuple(issues)
+        if not collected:
+            raise ValueError("BatchValidationError needs at least one issue")
+        listed = "; ".join(str(issue) for issue in collected[:_MAX_ISSUES_IN_MESSAGE])
+        hidden = len(collected) - _MAX_ISSUES_IN_MESSAGE
+        more = f"; ... and {hidden} more" if hidden > 0 else ""
+        super().__init__(f"batch has {len(collected)} validation issue(s): {listed}{more}")
+        self._issues = collected
+
+    def __reduce__(
+        self,
+    ) -> tuple[type["BatchValidationError"], tuple[tuple[BatchValidationIssue, ...]]]:
+        # `BaseException` would rebuild from `args` (the message), losing `issues` on
+        # pickle/copy; rebuild from the issues instead, which also recreates the message.
+        return (type(self), (self._issues,))
+
+    @property
+    def issues(self) -> tuple[BatchValidationIssue, ...]:
+        """The problems found, in file order."""
+        return self._issues

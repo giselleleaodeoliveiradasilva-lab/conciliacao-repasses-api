@@ -215,6 +215,11 @@ Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) 
 - Campos desconhecidos são rejeitados (`extra="forbid"`).
 - Campos obrigatórios ausentes ou vazios geram erro com indicação do campo e, no CSV, da linha.
 - Arquivos de importação têm tamanho máximo configurável; arquivos maiores são rejeitados antes do processamento.
+- Importação CSV (MVP): UTF-8 (BOM descartado), cabeçalho obrigatório, separador `,`, aspas no padrão RFC 4180, datas `AAAA-MM-DD`; a origem é parâmetro da importação. As colunas podem vir em qualquer ordem, mas o conjunto deve ser exatamente o do tipo de lote (colunas desconhecidas ou repetidas são rejeitadas); `gross_amount` da liquidação é opcional (coluna ausente ou vazia). Tamanho máximo padrão: 10 MiB.
+- Valores monetários de entrada aceitam apenas dígitos com ponto decimal opcional e até 2 casas (zeros à esquerda são aceitos); sinal, notação científica, separador de milhar, vírgula decimal e espaços internos são rejeitados.
+- Os erros de um arquivo são reportados juntos (`BatchValidationError`, com linha, campo e mensagem), até o teto de 1.000 erros: ao atingi-lo, a leitura para e um item final indica que há erros não listados. Nada é gravado. A linha é a linha física do arquivo onde o registro começa (cabeçalho = linha 1). Campo obrigatório inválido (inclusive só com espaços Unicode, como NBSP) rejeita o lote.
+- Na importação CSV, arquivo sem registros (apenas cabeçalho) é reportado como item de `BatchValidationError`.
+- O caractere NUL (U+0000) é rejeitado em qualquer campo e na origem, como item de `BatchValidationError`.
 
 ### RN-42 — Erros tipados
 - O domínio lança exceções próprias, derivadas de uma base `DomainError`.
