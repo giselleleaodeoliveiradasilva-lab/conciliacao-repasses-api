@@ -85,6 +85,17 @@ class ConflictingRecordError(DomainError):
     """
 
 
+class IdempotencyKeyReusedError(DomainError):
+    """An ``Idempotency-Key`` already used on the route with a different request (RN-22).
+
+    The message is fixed and never quotes the key. Mapped to HTTP 409 at the API boundary;
+    that 409 is not stored for the key.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("the idempotency key was already used with a different request")
+
+
 class InvalidBatchError(DomainError):
     """A batch is invalid (RN-20).
 

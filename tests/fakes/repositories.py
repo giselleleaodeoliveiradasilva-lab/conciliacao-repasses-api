@@ -1,7 +1,8 @@
 """In-memory repositories with the semantics of the SQLAlchemy ones.
 
 Parity, checked by `tests.contracts.unit_of_work_contract`, covers RN-21 (no-op, conflict,
-nothing overwritten), RN-20 (one batch per content hash, never overwritten), rollback, the
+nothing overwritten), RN-20 (one batch per content hash, never overwritten), RN-22 (one
+idempotency key per route, claimed then completed; savepoints), rollback, the
 guard against use outside the ``with`` block and the insertion read order (RN-16). It does
 NOT cover database constraints (CHECK, NUMERIC(18,2) overflow): those protect boundary
 validation (RN-41) and are tested only against PostgreSQL.
@@ -10,6 +11,9 @@ Records live in insertion-ordered collections handed over by `FakeUnitOfWork`, w
 the committed state and discards uncommitted copies on rollback.
 """
 
+from dataclasses import replace
+
+from conciliacao.application.ports import IdempotencyRecord, StoredResponse
 from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
@@ -100,3 +104,28 @@ class InMemoryBatchRepository(_ClosableRepository):
     def find_by_hash(self, content_hash: str) -> Batch | None:
         self._require_open()
         return self.records.get(content_hash)
+
+
+class InMemoryIdempotencyKeyRepository(_ClosableRepository):
+    """`IdempotencyKeyRepository` keyed by ``(route, key)``; records are never overwritten."""
+
+    def __init__(self, records: dict[tuple[str, str], IdempotencyRecord]) -> None:
+        self.records = records
+
+    def claim(self, route: str, key: str, request_hash: str) -> bool:
+        self._require_open()
+        if (route, key) in self.records:
+            return False
+        self.records[(route, key)] = IdempotencyRecord(route, key, request_hash, response=None)
+        return True
+
+    def find(self, route: str, key: str) -> IdempotencyRecord | None:
+        self._require_open()
+        return self.records.get((route, key))
+
+    def complete(self, route: str, key: str, response: StoredResponse) -> None:
+        self._require_open()
+        record = self.records.get((route, key))
+        if record is None or record.response is not None:
+            raise RuntimeError(f"no pending idempotency key of {route} to complete")
+        self.records[(route, key)] = replace(record, response=response)

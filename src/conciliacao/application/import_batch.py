@@ -56,18 +56,32 @@ class ImportBatch:
                 (RN-21); nothing is written.
         """
         with self._uow as uow:
-            existing = uow.batches.find_by_hash(parsed.content_hash)
-            if existing is not None:
-                return ImportBatchResult(batch=existing, created=False)
-            if not uow.batches.add(parsed.batch):
-                # A concurrent import committed the same hash after the lookup above.
-                return ImportBatchResult(batch=self._stored(uow, parsed), created=False)
-            for record in sorted(parsed.records, key=_write_order):
-                if isinstance(record, LedgerEntry):
-                    uow.ledger_entries.add(record)
-                else:
-                    uow.settlements.add(record)
-            uow.commit()
+            result = self.apply(uow, parsed)
+            if result.created:
+                uow.commit()
+        return result
+
+    @classmethod
+    def apply(cls, uow: UnitOfWork, parsed: ParsedBatch) -> ImportBatchResult:
+        """Do the import inside the already open `uow`, without committing.
+
+        Used by `execute` and, for RN-22, inside the transaction of `RunIdempotently`.
+
+        Raises:
+            ConflictingRecordError: A record exists with the same key and different content
+                (RN-21); the caller must roll back what was written.
+        """
+        existing = uow.batches.find_by_hash(parsed.content_hash)
+        if existing is not None:
+            return ImportBatchResult(batch=existing, created=False)
+        if not uow.batches.add(parsed.batch):
+            # A concurrent import committed the same hash after the lookup above.
+            return ImportBatchResult(batch=cls._stored(uow, parsed), created=False)
+        for record in sorted(parsed.records, key=_write_order):
+            if isinstance(record, LedgerEntry):
+                uow.ledger_entries.add(record)
+            else:
+                uow.settlements.add(record)
         return ImportBatchResult(batch=parsed.batch, created=True)
 
     @staticmethod

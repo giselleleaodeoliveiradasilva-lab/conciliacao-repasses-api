@@ -19,8 +19,14 @@ class RegisterContract:
     def execute(self, contract: Contract) -> Contract:
         """Store `contract`, commit and return it."""
         with self._uow as uow:
-            uow.contracts.add(contract)
+            self.apply(uow, contract)
             uow.commit()
+        return contract
+
+    @staticmethod
+    def apply(uow: UnitOfWork, contract: Contract) -> Contract:
+        """Store `contract` inside the already open `uow`, without committing (RN-22)."""
+        uow.contracts.add(contract)
         return contract
 
 

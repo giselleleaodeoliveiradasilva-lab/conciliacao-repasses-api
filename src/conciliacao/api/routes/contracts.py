@@ -1,4 +1,4 @@
-"""``POST /contracts`` and ``GET /contracts`` (RN-04 to RN-06, RN-16, RN-41).
+"""``POST /contracts`` and ``GET /contracts`` (RN-04 to RN-06, RN-16, RN-22, RN-41).
 
 Thin routes: each validates the request, calls one use case (`RegisterContract` or
 `ListContracts`) and maps the result. Errors leave as exceptions and are mapped by
@@ -9,24 +9,27 @@ The body of ``POST /contracts`` is not a FastAPI body parameter: FastAPI would d
 before any dependency (so a malformed ``+json`` body answered 422 before the 415), would
 read it whole whatever its size and would keep the last value of a repeated key. It is read
 by `read_json_body` (415, then 413 above 64 KiB, in streaming) and decoded and validated by
-`parse_json_body` (422), so the order is 415 -> 413 -> 422 of the query -> 422 of the body.
-The OpenAPI document still describes it, with the schema of `ContractIn`.
+`parse_json_body` (422) in the endpoint, after the ``Idempotency-Key`` is checked, so the
+order is 415 -> 413 -> 422 of the query -> 422 of the key -> 422 of the body (RN-22). The
+OpenAPI document still describes it, with the schema of `ContractIn`.
 """
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from conciliacao.api.dependencies import (
     get_unit_of_work,
+    idempotency_key,
     parse_json_body,
     read_json_body,
     reject_query_parameters,
 )
+from conciliacao.api.idempotency import IDEMPOTENCY_KEY_OPENAPI, run_idempotently, stored_json
 from conciliacao.api.mappers import to_contract, to_contract_response
 from conciliacao.api.schemas import ContractIn, ContractResponse, ProblemDetails
 from conciliacao.application.contracts import ListContracts, RegisterContract
-from conciliacao.application.ports import UnitOfWork
+from conciliacao.application.ports import StoredResponse, UnitOfWork
 
 router = APIRouter()
 
@@ -35,11 +38,6 @@ _PROBLEM = "application/problem+json"
 
 def _problem(description: str) -> dict[str, object]:
     return {"description": description, "model": ProblemDetails, "content": {_PROBLEM: {}}}
-
-
-def _contract_body(raw: Annotated[bytearray, Depends(read_json_body)]) -> ContractIn:
-    """The body of ``POST /contracts`` as a validated `ContractIn` (RN-41)."""
-    return parse_json_body(ContractIn, raw)
 
 
 @router.post(
@@ -53,30 +51,44 @@ def _contract_body(raw: Annotated[bytearray, Depends(read_json_body)]) -> Contra
         "requestBody": {
             "required": True,
             "content": {"application/json": {"schema": ContractIn.model_json_schema()}},
-        }
+        },
+        **IDEMPOTENCY_KEY_OPENAPI,
     },
     responses={
+        status.HTTP_409_CONFLICT: _problem(
+            "Idempotency-Key já usada nesta rota com outra requisição (RN-22)."
+        ),
         status.HTTP_413_CONTENT_TOO_LARGE: _problem("Corpo acima de 64 KiB (RN-41)."),
         status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: _problem(
             "Content-Type diferente de application/json."
         ),
         status.HTTP_422_UNPROCESSABLE_CONTENT: _problem(
-            "JSON inválido, chave repetida, corpo inválido, termos do contrato rejeitados ou "
-            "parâmetro de query (RN-41)."
+            "JSON inválido, chave repetida, corpo inválido, termos do contrato rejeitados, "
+            "parâmetro de query (RN-41) ou Idempotency-Key inválida ou repetida (RN-22)."
         ),
     },
 )
 def register_contract(
-    body: Annotated[ContractIn, Depends(_contract_body)],
+    request: Request,
+    raw: Annotated[bytearray, Depends(read_json_body)],
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
-) -> ContractResponse:
+) -> ContractResponse | Response:
     """Store a contract and answer it in the format of ``GET /contracts``.
 
     Duplicated or overlapping contracts are accepted (RN-06 is applied at reconciliation).
-    No ``Location`` header: there is no resource for a single contract.
+    No ``Location`` header: there is no resource for a single contract. With
+    ``Idempotency-Key``, the answer is stored for the key and replayed (RN-22).
     """
-    contract = RegisterContract(uow).execute(to_contract(body))
-    return to_contract_response(contract)
+    key = idempotency_key(request)  # after the query, before the body (see module docstring)
+    contract = to_contract(parse_json_body(ContractIn, raw))
+    if key is None:
+        return to_contract_response(RegisterContract(uow).execute(contract))
+
+    def effect(transaction: UnitOfWork) -> StoredResponse:
+        stored = RegisterContract.apply(transaction, contract)
+        return stored_json(status.HTTP_201_CREATED, to_contract_response(stored))
+
+    return run_idempotently(request, uow, key, raw, effect)
 
 
 @router.get(

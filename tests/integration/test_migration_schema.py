@@ -23,7 +23,14 @@ def test_rn20_rn21_rn41_upgrade_head_creates_the_financial_tables(
     # Act
     tables = set(inspect(connection).get_table_names())
     # Assert
-    assert tables == {"alembic_version", "contracts", "ledger_entries", "settlements", "batches"}
+    assert tables == {
+        "alembic_version",
+        "contracts",
+        "ledger_entries",
+        "settlements",
+        "batches",
+        "idempotency_keys",  # RN-22, revision 0004
+    }
 
 
 @pytest.mark.parametrize(

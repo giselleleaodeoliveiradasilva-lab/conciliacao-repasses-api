@@ -155,9 +155,24 @@ O primeiro status cujas condições forem satisfeitas é o resultado.
 - Registro já existente **com conteúdo diferente** → `ConflictingRecordError`; nada é sobrescrito. Se o erro ocorrer em um lote, o lote inteiro é rejeitado (atômico).
 
 ### RN-22 — `Idempotency-Key` na API
-- Endpoints que alteram estado aceitam o cabeçalho `Idempotency-Key`.
-- Mesma chave + mesmo corpo → mesma resposta, sem novo efeito.
-- Mesma chave + corpo diferente → `409 Conflict`.
+- Endpoints que alteram estado (`POST /batches` e `POST /contracts`) aceitam o cabeçalho `Idempotency-Key`.
+- O cabeçalho é **opcional**: sem ele, a rota se comporta como sem idempotência de requisição (em lotes, a RN-20 continua valendo).
+- Formato da chave: de 1 a 128 caracteres ASCII imprimíveis, de `0x21` (`!`) a `0x7E` (`~`). O espaço (`0x20`) **não** é aceito. Chave fora do formato, ou o cabeçalho enviado mais de uma vez, → `422`, sem ecoar o valor.
+- Escopo: a chave vale **por rota** (método + caminho). A mesma chave em outra rota é outra entrada.
+- "Mesmo corpo" = mesma requisição, identificada pelo `SHA-256` de uma serialização canônica que inclui:
+  - os bytes exatos do corpo (um JSON com outra ordem de chaves ou outros espaços é outra requisição);
+  - os parâmetros de query, como pares decodificados e ordenados (`?source=a` e `?source=%61` são a mesma requisição);
+  - o media type do `Content-Type`, em minúsculas e sem parâmetros (`text/csv; charset=utf-8` e `TEXT/CSV` são o mesmo).
+- Mesma chave + mesma requisição → a mesma resposta guardada (mesmo status e mesmo corpo), sem novo efeito. O `X-Correlation-ID` é o da nova requisição.
+- Mesma chave + requisição diferente → `409 Conflict` (RFC 9457, texto fixo, sem ecoar nada). Esse `409` não é guardado.
+- Só são guardadas as respostas com efeito ou resultado de negócio: `201`, `200` (por exemplo, a reimportação de um lote, RN-20) e o `409` de `ConflictingRecordError` (RN-21). `413`, `415`, `422` e erros inesperados (`500`) nunca são guardados.
+  - A validação de media type, tamanho, query, formato da chave e corpo ocorre **antes** da consulta da chave; o cliente pode corrigir a requisição e reenviá-la com a mesma chave.
+  - No `409` de `ConflictingRecordError`, o efeito é desfeito por inteiro (RN-21), mas a resposta fica guardada para a chave.
+- Concorrência: a chave é reivindicada na mesma transação do efeito e garantida por restrição de unicidade `(rota, chave)` no banco. Uma segunda requisição simultânea com a mesma chave **espera** a primeira terminar:
+  - se a primeira confirmar, a segunda repete a resposta dela (ou recebe o `409` acima, se a requisição for diferente);
+  - se a primeira for desfeita, a segunda assume a chave e executa o efeito.
+  - Não há `409` por concorrência.
+- Validade: no MVP, as chaves não expiram e não são excluídas.
 
 ### RN-23 — Reprocessamento da conciliação
 - Executar a conciliação novamente para a mesma `data_referencia` sem novos dados não altera resultados finalizados nem gera eventos de auditoria de transição.

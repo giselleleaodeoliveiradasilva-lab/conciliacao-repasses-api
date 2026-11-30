@@ -1,15 +1,20 @@
-"""In-memory `UnitOfWork`: explicit commit, rollback of everything not committed (RN-21)."""
+"""In-memory `UnitOfWork`: explicit commit, rollback of everything not committed (RN-21),
+savepoints (RN-22)."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Self
 
+from conciliacao.application.ports import IdempotencyRecord
 from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from tests.fakes.repositories import (
     InMemoryBatchRepository,
     InMemoryContractRepository,
+    InMemoryIdempotencyKeyRepository,
     InMemoryLedgerEntryRepository,
     InMemorySettlementRepository,
 )
@@ -21,15 +26,29 @@ class _State:
     settlements: dict[tuple[str, str], Settlement] = field(default_factory=dict)
     contracts: list[Contract] = field(default_factory=list)
     batches: dict[str, Batch] = field(default_factory=dict)
+    idempotency_keys: dict[tuple[str, str], IdempotencyRecord] = field(default_factory=dict)
 
     def copy(self) -> "_State":
-        # Entities are immutable, so shallow copies of the collections are enough.
+        # Entities and records are immutable, so shallow copies of the collections are enough.
         return _State(
             dict(self.ledger_entries),
             dict(self.settlements),
             list(self.contracts),
             dict(self.batches),
+            dict(self.idempotency_keys),
         )
+
+    def restore(self, snapshot: "_State") -> None:
+        """Bring back `snapshot` in place: the repositories hold these same collections."""
+        self.ledger_entries.clear()
+        self.ledger_entries.update(snapshot.ledger_entries)
+        self.settlements.clear()
+        self.settlements.update(snapshot.settlements)
+        self.contracts[:] = snapshot.contracts
+        self.batches.clear()
+        self.batches.update(snapshot.batches)
+        self.idempotency_keys.clear()
+        self.idempotency_keys.update(snapshot.idempotency_keys)
 
 
 @dataclass
@@ -39,6 +58,7 @@ class _Transaction:
     settlements: InMemorySettlementRepository
     contracts: InMemoryContractRepository
     batches: InMemoryBatchRepository
+    idempotency_keys: InMemoryIdempotencyKeyRepository
 
 
 class FakeUnitOfWork:
@@ -46,6 +66,7 @@ class FakeUnitOfWork:
 
     `commit()` publishes the copy; leaving the ``with`` block discards it, so whatever was
     not committed is rolled back, with or without an exception (which is never swallowed).
+    `savepoint()` snapshots the copy and brings it back if an exception leaves its block.
     Using it or a repository reference after the block, or a nested ``with``, raises
     `RuntimeError`, as in `SqlAlchemyUnitOfWork`.
     """
@@ -75,9 +96,19 @@ class FakeUnitOfWork:
     def batches(self) -> InMemoryBatchRepository:
         return self._require_transaction().batches
 
+    @property
+    def idempotency_keys(self) -> InMemoryIdempotencyKeyRepository:
+        return self._require_transaction().idempotency_keys
+
     def _new_batch_repository(self, records: dict[str, Batch]) -> InMemoryBatchRepository:
         """Build the batch repository of a transaction; tests override it to inject races."""
         return InMemoryBatchRepository(records)
+
+    def _new_idempotency_key_repository(
+        self, records: dict[tuple[str, str], IdempotencyRecord]
+    ) -> InMemoryIdempotencyKeyRepository:
+        """Build the idempotency key repository of a transaction; tests override it."""
+        return InMemoryIdempotencyKeyRepository(records)
 
     def __enter__(self) -> Self:
         if self._transaction is not None:
@@ -89,6 +120,7 @@ class FakeUnitOfWork:
             settlements=InMemorySettlementRepository(state.settlements),
             contracts=InMemoryContractRepository(state.contracts),
             batches=self._new_batch_repository(state.batches),
+            idempotency_keys=self._new_idempotency_key_repository(state.idempotency_keys),
         )
         return self
 
@@ -104,6 +136,17 @@ class FakeUnitOfWork:
         transaction.settlements.close()
         transaction.contracts.close()
         transaction.batches.close()
+        transaction.idempotency_keys.close()
+
+    @contextmanager
+    def savepoint(self) -> Iterator[None]:
+        state = self._require_transaction().state
+        snapshot = state.copy()
+        try:
+            yield
+        except BaseException:
+            state.restore(snapshot)
+            raise
 
     def commit(self) -> None:
         self._committed = self._require_transaction().state.copy()

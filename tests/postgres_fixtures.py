@@ -66,7 +66,10 @@ def engine(migrated_engine: Engine, database_url: str) -> Iterator[Engine]:
     finally:
         with database_engine.begin() as conn:
             conn.execute(
-                text("TRUNCATE ledger_entries, settlements, contracts, batches RESTART IDENTITY")
+                text(
+                    "TRUNCATE ledger_entries, settlements, contracts, batches, idempotency_keys "
+                    "RESTART IDENTITY"
+                )
             )
         database_engine.dispose()
 

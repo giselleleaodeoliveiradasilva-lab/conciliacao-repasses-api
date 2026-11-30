@@ -1,5 +1,6 @@
-"""Helpers for tests with two concurrent transactions on a real PostgreSQL (RN-20, RN-21)."""
+"""Helpers for tests with two concurrent transactions on a real PostgreSQL (RN-20 to RN-22)."""
 
+import threading
 import time
 from dataclasses import dataclass
 
@@ -35,3 +36,20 @@ def wait_until_backend_waits_on_a_lock(engine: Engine, pid: int) -> None:
                 return
         time.sleep(0.05)
     pytest.fail("the concurrent transaction never blocked on the first one")
+
+
+class Pause:
+    """Lets the main thread hold a transaction at a chosen point, then release it."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self) -> None:
+        self.reached.set()
+        if not self.release.wait(RESULT_TIMEOUT_SECONDS):
+            raise TimeoutError("the paused transaction was never released")
+
+    def wait_until_reached(self) -> None:
+        if not self.reached.wait(LOCK_WAIT_TIMEOUT_SECONDS):
+            pytest.fail("the first transaction never reached its pause point")

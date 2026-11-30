@@ -19,7 +19,7 @@ def test_rn20_rn21_rn41_metadata_declares_only_the_financial_tables() -> None:
     # Act
     names = set(Base.metadata.tables)
     # Assert
-    assert names == {"contracts", "ledger_entries", "settlements", "batches"}
+    assert names == {"contracts", "ledger_entries", "settlements", "batches", "idempotency_keys"}
 
 
 @pytest.mark.parametrize(
@@ -160,3 +160,43 @@ def test_rn20_batch_type_check_lists_exactly_the_enum_values() -> None:
     )
     # Act / Assert: a new BatchType member must also reach the database check
     assert str(check.sqltext) == "batch_type IN ('SETTLEMENTS', 'LEDGER_ENTRIES')"
+
+
+# ---------------------------------------------------------------- idempotency_keys (RN-22)
+
+
+def test_rn22_idempotency_keys_constraints_are_named() -> None:
+    # Act
+    table = _table("idempotency_keys")
+    checks = {
+        str(constraint.name)
+        for constraint in table.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    uniques = {
+        constraint.name: [column.name for column in constraint.columns]
+        for constraint in table.constraints
+        if isinstance(constraint, UniqueConstraint)
+    }
+    # Assert
+    assert checks == {
+        "ck_idempotency_keys_route_format",
+        "ck_idempotency_keys_idempotency_key_length",
+        "ck_idempotency_keys_idempotency_key_format",
+        "ck_idempotency_keys_request_hash_sha256_hex",
+        "ck_idempotency_keys_response_status_stored",
+        "ck_idempotency_keys_response_complete",
+    }
+    assert uniques == {"uq_idempotency_keys_route_idempotency_key": ["route", "idempotency_key"]}
+
+
+def test_rn22_only_the_response_of_a_pending_claim_is_nullable() -> None:
+    # Act
+    nullable = {c.name for c in _table("idempotency_keys").columns if c.nullable}
+    # Assert: filled in the same transaction as the claim, before the commit
+    assert nullable == {"response_status", "response_media_type", "response_body"}
+
+
+def test_rn22_idempotency_keys_has_no_foreign_key() -> None:
+    # Assert
+    assert _table("idempotency_keys").foreign_keys == set()

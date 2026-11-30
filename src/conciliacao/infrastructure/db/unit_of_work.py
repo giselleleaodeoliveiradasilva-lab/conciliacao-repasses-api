@@ -1,5 +1,7 @@
 """SQLAlchemy implementation of the `UnitOfWork` port (skill `padrao-api-persistencia` §2)."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import TracebackType
 from typing import Self
 
@@ -8,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from conciliacao.infrastructure.db.repositories import (
     SqlAlchemyBatchRepository,
     SqlAlchemyContractRepository,
+    SqlAlchemyIdempotencyKeyRepository,
     SqlAlchemyLedgerEntryRepository,
     SqlAlchemySettlementRepository,
 )
@@ -22,6 +25,7 @@ class _Transaction:
         self.settlements = SqlAlchemySettlementRepository(session)
         self.contracts = SqlAlchemyContractRepository(session)
         self.batches = SqlAlchemyBatchRepository(session)
+        self.idempotency_keys = SqlAlchemyIdempotencyKeyRepository(session)
 
     def close_repositories(self) -> None:
         """Make references to the repositories kept after the block fail fast."""
@@ -29,6 +33,7 @@ class _Transaction:
         self.settlements.close()
         self.contracts.close()
         self.batches.close()
+        self.idempotency_keys.close()
 
 
 class SqlAlchemyUnitOfWork:
@@ -69,6 +74,21 @@ class SqlAlchemyUnitOfWork:
     def batches(self) -> SqlAlchemyBatchRepository:
         """Imported batches of the current transaction."""
         return self._require_transaction().batches
+
+    @property
+    def idempotency_keys(self) -> SqlAlchemyIdempotencyKeyRepository:
+        """``Idempotency-Key`` records of the current transaction (RN-22)."""
+        return self._require_transaction().idempotency_keys
+
+    @contextmanager
+    def savepoint(self) -> Iterator[None]:
+        """``SAVEPOINT`` in the current transaction (``Session.begin_nested``).
+
+        An exception leaving the block rolls back to the savepoint and propagates; otherwise
+        the savepoint is released and its writes wait for `commit`.
+        """
+        with self._require_transaction().session.begin_nested():
+            yield
 
     def __enter__(self) -> Self:
         if self._transaction is not None:

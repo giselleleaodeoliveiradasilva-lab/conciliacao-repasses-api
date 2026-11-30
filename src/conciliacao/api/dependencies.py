@@ -1,6 +1,6 @@
 """FastAPI dependencies: unit of work per request, batch parser, the request bodies (CSV and
-JSON, read in streaming up to a size limit), the JSON media type and the query parameter
-checks (RN-41).
+JSON, read in streaming up to a size limit), the JSON media type, the query parameter
+checks (RN-41) and the ``Idempotency-Key`` header (RN-22).
 
 The concrete implementations come from the composition root (`conciliacao.api.app`), which
 stores them in `Wiring`; this module does not import the infrastructure. Tests replace
@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
 
 from conciliacao.api.errors import PayloadTooLargeError, UnsupportedMediaTypeError
+from conciliacao.application.idempotency import is_valid_idempotency_key
 from conciliacao.application.ports import UnitOfWork
 from conciliacao.domain.batch import BatchType, ParsedBatch
 
@@ -67,7 +68,8 @@ def get_batch_parser(request: Request) -> BatchParser:
     return _wiring(request).parse_batch
 
 
-def _media_type(content_type: str | None) -> str:
+def normalized_media_type(content_type: str | None) -> str:
+    """Media type of a ``Content-Type``: lowercase, without parameters (RN-22, RN-41)."""
     # Parameters (e.g. charset) are ignored: the file is always read as UTF-8 (RN-41).
     # Media types are case-insensitive (RFC 9110).
     return (content_type or "").split(";", 1)[0].strip().lower()
@@ -119,7 +121,7 @@ async def read_csv_body(request: Request) -> bytearray:
         UnsupportedMediaTypeError: The media type is not ``text/csv`` (HTTP 415).
         PayloadTooLargeError: The body is larger than the limit (HTTP 413).
     """
-    if _media_type(request.headers.get("content-type")) != _CSV_MEDIA_TYPE:
+    if normalized_media_type(request.headers.get("content-type")) != _CSV_MEDIA_TYPE:
         raise UnsupportedMediaTypeError(_CSV_MEDIA_TYPE)
     return await _read_limited_body(request, _wiring(request).max_body_bytes)
 
@@ -134,7 +136,7 @@ def require_json_media_type(request: Request) -> None:
     Raises:
         UnsupportedMediaTypeError: The media type is not ``application/json`` (HTTP 415).
     """
-    if _media_type(request.headers.get("content-type")) != _JSON_MEDIA_TYPE:
+    if normalized_media_type(request.headers.get("content-type")) != _JSON_MEDIA_TYPE:
         raise UnsupportedMediaTypeError(_JSON_MEDIA_TYPE)
 
 
@@ -290,3 +292,45 @@ def reject_repeated_query_parameters(
                 for name in repeated
             ]
         )
+
+
+IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
+
+
+def _key_error(error_type: str, message: str) -> RequestValidationError:
+    # Location and a fixed message only: the key itself is never echoed (RN-22).
+    return RequestValidationError(
+        [
+            {
+                "type": error_type,
+                "loc": ("header", IDEMPOTENCY_KEY_HEADER),
+                "msg": message,
+                "input": None,
+            }
+        ]
+    )
+
+
+def idempotency_key(request: Request) -> str | None:
+    """The ``Idempotency-Key`` of the request, or ``None`` without the header (RN-22).
+
+    Called by the routes after the media type, size and query checks and before the body is
+    validated, so the order is 415 -> 413 -> 422 of the query -> 422 of the key -> 422 of the
+    body, all before the key is looked up.
+
+    Raises:
+        RequestValidationError: The header is repeated (even with equal values, as query
+            parameters), or the key is not 1 to 128 characters from 0x21 to 0x7E (HTTP 422).
+    """
+    values = request.headers.getlist(IDEMPOTENCY_KEY_HEADER)
+    if not values:
+        return None
+    if len(values) > 1:
+        raise _key_error("repeated_header", "header must not be repeated")
+    (key,) = values
+    if not is_valid_idempotency_key(key):
+        raise _key_error(
+            "invalid_idempotency_key",
+            "must have 1 to 128 printable ASCII characters (0x21 to 0x7E)",
+        )
+    return key

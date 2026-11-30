@@ -19,30 +19,37 @@ constraints (skill `padrao-api-persistencia` §2):
 - RN-20: ``UNIQUE (content_hash)`` on batches, ``content_hash ~ '^[0-9a-f]{64}$'`` and
   ``batch_type`` restricted to the `BatchType` values;
 - RN-34: no foreign key deletes in cascade (there are no foreign keys in these tables);
+- RN-22: ``UNIQUE (route, idempotency_key)`` on idempotency keys; key of 1 to 128
+  characters from 0x21 to 0x7E; request hash as lowercase SHA-256 hex; only the statuses
+  200, 201 and 409 are stored; the response columns are all set or all empty (empty only
+  while the claim is pending, inside its transaction);
 - RN-41: ``source``, ``transaction_id`` and ``settlement_id`` have at most 128 characters,
   as a defense behind the boundary validation: ``CHECK (char_length(col) <= 128)``, not
   ``VARCHAR(128)``, which would silently truncate excess trailing spaces instead of
   rejecting them (and silently truncates on an explicit cast).
 
 The constraint SQL is duplicated, on purpose, in the hand-written migrations
-``migrations/versions/0001_financial_tables.py``, ``0002_batches.py`` and
-``0003_identifier_max_length.py``; keep them in sync
+``migrations/versions/0001_financial_tables.py``, ``0002_batches.py``,
+``0003_identifier_max_length.py`` and ``0004_idempotency_keys.py``; keep them in sync
 (the offline migration tests compare every CHECK of these models with the migration SQL).
 """
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     Date,
+    DateTime,
     Identity,
     Integer,
+    LargeBinary,
     MetaData,
     Numeric,
     String,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -172,3 +179,39 @@ class BatchModel(Base):
     source: Mapped[str] = mapped_column(String)
     batch_type: Mapped[str] = mapped_column(String)
     content_hash: Mapped[str] = mapped_column(String(64))
+
+
+class IdempotencyKeyModel(Base):
+    """Row of ``idempotency_keys``: an ``Idempotency-Key`` of a route and its response (RN-22).
+
+    Inserted as a pending claim (response columns empty) and completed in the same
+    transaction, so committed rows always hold a response. ``created_at`` is set by the
+    database (``DEFAULT now()``): no clock in the application or the domain. Not a
+    financial record; still, keys never expire nor are deleted in the MVP.
+    """
+
+    __tablename__ = "idempotency_keys"
+    __table_args__ = (
+        UniqueConstraint("route", "idempotency_key"),
+        CheckConstraint("route ~ '^[A-Z]+ /[!-~]*$'", name="route_format"),
+        CheckConstraint(
+            "char_length(idempotency_key) BETWEEN 1 AND 128", name="idempotency_key_length"
+        ),
+        CheckConstraint("idempotency_key ~ '^[!-~]+$'", name="idempotency_key_format"),
+        CheckConstraint("request_hash ~ '^[0-9a-f]{64}$'", name="request_hash_sha256_hex"),
+        CheckConstraint("response_status IN (200, 201, 409)", name="response_status_stored"),
+        CheckConstraint(
+            "(response_status IS NULL) = (response_media_type IS NULL) "
+            "AND (response_status IS NULL) = (response_body IS NULL)",
+            name="response_complete",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    route: Mapped[str] = mapped_column(String)
+    idempotency_key: Mapped[str] = mapped_column(String)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    response_status: Mapped[int | None] = mapped_column(Integer)
+    response_media_type: Mapped[str | None] = mapped_column(String)
+    response_body: Mapped[bytes | None] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

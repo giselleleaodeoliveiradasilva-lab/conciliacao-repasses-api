@@ -6,8 +6,10 @@ one transaction, and what one block commits must be visible to the next ones.
 
 Rules: RN-21 (uniqueness by business key: identical record is a no-op, different content
 raises `ConflictingRecordError`, nothing is overwritten, a batch is atomic), RN-16
-(deterministic read order: insertion order) and RN-20 (one batch per content hash; a second
-batch with the same hash is not stored and the stored one is never overwritten).
+(deterministic read order: insertion order), RN-20 (one batch per content hash; a second
+batch with the same hash is not stored and the stored one is never overwritten) and RN-22
+(one idempotency key per route, claimed then completed in one transaction; savepoints that
+undo only their own writes).
 """
 
 from collections.abc import Callable
@@ -20,8 +22,11 @@ import pytest
 from conciliacao.application.ports import (
     BatchRepository,
     ContractRepository,
+    IdempotencyKeyRepository,
+    IdempotencyRecord,
     LedgerEntryRepository,
     SettlementRepository,
+    StoredResponse,
     UnitOfWork,
 )
 from conciliacao.domain.batch import Batch, BatchType
@@ -601,3 +606,281 @@ class UnitOfWorkContract:
             uow.ledger_entries.add(_LEDGER_ENTRY)
             uow.commit()
         assert _stored_ledger_entries(uow) == (_LEDGER_ENTRY,)
+
+
+# ---------------------------------------------------------------------- idempotency (RN-22)
+
+_ROUTE = "POST /batches"
+_OTHER_ROUTE = "POST /contracts"
+_KEY = "key-1"
+_REQUEST_HASH = "0f" * 32
+_OTHER_REQUEST_HASH = "a1" * 32
+_RESPONSE = StoredResponse(status_code=201, media_type="application/json", body=b'{"ok":true}')
+_PENDING = IdempotencyRecord(_ROUTE, _KEY, _REQUEST_HASH, response=None)
+_COMPLETED = IdempotencyRecord(_ROUTE, _KEY, _REQUEST_HASH, response=_RESPONSE)
+
+
+def _commit_completed_key(
+    uow: UnitOfWork, route: str = _ROUTE, response: StoredResponse = _RESPONSE
+) -> None:
+    with uow:
+        assert uow.idempotency_keys.claim(route, _KEY, _REQUEST_HASH)
+        uow.idempotency_keys.complete(route, _KEY, response)
+        uow.commit()
+
+
+def _stored_key(uow: UnitOfWork, route: str = _ROUTE) -> IdempotencyRecord | None:
+    with uow:
+        return uow.idempotency_keys.find(route, _KEY)
+
+
+def _claim_via(uow: UnitOfWork) -> None:
+    uow.idempotency_keys.claim(_ROUTE, _KEY, _REQUEST_HASH)
+
+
+def _find_key_via(uow: UnitOfWork) -> None:
+    uow.idempotency_keys.find(_ROUTE, _KEY)
+
+
+def _complete_via(uow: UnitOfWork) -> None:
+    uow.idempotency_keys.complete(_ROUTE, _KEY, _RESPONSE)
+
+
+def _savepoint_via(uow: UnitOfWork) -> None:
+    with uow.savepoint():
+        pass
+
+
+def _idempotency_keys_of(uow: UnitOfWork) -> IdempotencyKeyRepository:
+    return uow.idempotency_keys
+
+
+def _claim_in(repository: object) -> None:
+    cast(IdempotencyKeyRepository, repository).claim(_ROUTE, _KEY, _REQUEST_HASH)
+
+
+def _find_key_in(repository: object) -> None:
+    cast(IdempotencyKeyRepository, repository).find(_ROUTE, _KEY)
+
+
+def _complete_in(repository: object) -> None:
+    cast(IdempotencyKeyRepository, repository).complete(_ROUTE, _KEY, _RESPONSE)
+
+
+def _write_in_a_savepoint_then_abort(uow: UnitOfWork) -> None:
+    with uow.savepoint():
+        uow.ledger_entries.add(make_ledger_entry(transaction_id="TX-2"))
+        uow.settlements.add(_SETTLEMENT)
+        uow.contracts.add(make_contract())
+        uow.batches.add(_BATCH)
+        raise _AbortError
+
+
+def _conflict_in_a_savepoint(uow: UnitOfWork) -> None:
+    with uow.savepoint():
+        uow.batches.add(_BATCH)
+        uow.ledger_entries.add(make_ledger_entry(transaction_id="TX-2"))
+        uow.ledger_entries.add(make_ledger_entry(gross_amount=brl("1.00")))
+
+
+def _claim_in_a_savepoint_then_abort(uow: UnitOfWork) -> None:
+    with uow.savepoint():
+        uow.idempotency_keys.claim(_ROUTE, _KEY, _REQUEST_HASH)
+        raise _AbortError
+
+
+class IdempotencyContract:
+    """RN-22 behavior of `UnitOfWork.idempotency_keys` and `UnitOfWork.savepoint`.
+
+    Mixed into the same ``Test*`` classes as `UnitOfWorkContract`, with the same ``uow``
+    fixture.
+    """
+
+    def test_rn22_claimed_key_is_pending_inside_its_transaction(self, uow: UnitOfWork) -> None:
+        # Act / Assert
+        with uow:
+            assert uow.idempotency_keys.claim(_ROUTE, _KEY, _REQUEST_HASH) is True
+            assert uow.idempotency_keys.find(_ROUTE, _KEY) == _PENDING
+
+    def test_rn22_completed_key_is_stored_with_its_response(self, uow: UnitOfWork) -> None:
+        # Act
+        _commit_completed_key(uow)
+        # Assert
+        assert _stored_key(uow) == _COMPLETED
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            pytest.param(StoredResponse(200, "application/json", b"{}"), id="200"),
+            pytest.param(StoredResponse(201, "application/json", b"{}"), id="201"),
+            pytest.param(
+                StoredResponse(409, "application/problem+json", b'{"status":409}'), id="409"
+            ),
+            # Bytes that are not UTF-8 come back untouched: the body is stored as is.
+            pytest.param(StoredResponse(201, "application/json", b"\x00\xff\r\n"), id="bytes"),
+        ],
+    )
+    def test_rn22_every_stored_response_comes_back_unchanged(
+        self, uow: UnitOfWork, response: StoredResponse
+    ) -> None:
+        # Act
+        _commit_completed_key(uow, response=response)
+        # Assert
+        assert _stored_key(uow) == IdempotencyRecord(_ROUTE, _KEY, _REQUEST_HASH, response)
+
+    def test_rn22_key_already_committed_is_not_claimed_again_nor_overwritten(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Arrange
+        _commit_completed_key(uow)
+        # Act: another request hash, as a reused key would have
+        with uow:
+            claimed = uow.idempotency_keys.claim(_ROUTE, _KEY, _OTHER_REQUEST_HASH)
+            uow.commit()
+        # Assert
+        assert claimed is False
+        assert _stored_key(uow) == _COMPLETED
+
+    def test_rn22_key_claimed_in_the_same_transaction_is_not_claimed_again(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Act / Assert
+        with uow:
+            assert uow.idempotency_keys.claim(_ROUTE, _KEY, _REQUEST_HASH) is True
+            assert uow.idempotency_keys.claim(_ROUTE, _KEY, _OTHER_REQUEST_HASH) is False
+            assert uow.idempotency_keys.find(_ROUTE, _KEY) == _PENDING
+
+    def test_rn22_same_key_on_another_route_is_another_entry(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_completed_key(uow, route=_ROUTE)
+        other = StoredResponse(201, "application/json", b"[]")
+        # Act
+        _commit_completed_key(uow, route=_OTHER_ROUTE, response=other)
+        # Assert
+        assert _stored_key(uow, _ROUTE) == _COMPLETED
+        assert _stored_key(uow, _OTHER_ROUTE) == IdempotencyRecord(
+            _OTHER_ROUTE, _KEY, _REQUEST_HASH, other
+        )
+
+    def test_rn22_unknown_key_is_not_found(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_completed_key(uow, route=_OTHER_ROUTE)
+        # Act / Assert
+        assert _stored_key(uow, _ROUTE) is None
+
+    def test_rn22_claim_without_commit_is_discarded(self, uow: UnitOfWork) -> None:
+        # Arrange
+        with uow:
+            uow.idempotency_keys.claim(_ROUTE, _KEY, _REQUEST_HASH)
+            uow.idempotency_keys.complete(_ROUTE, _KEY, _RESPONSE)
+        # Act / Assert
+        assert _stored_key(uow) is None
+
+    def test_rn22_complete_without_a_pending_claim_is_an_error(self, uow: UnitOfWork) -> None:
+        # Act / Assert
+        with uow, pytest.raises(RuntimeError, match="no pending idempotency key"):
+            uow.idempotency_keys.complete(_ROUTE, _KEY, _RESPONSE)
+
+    def test_rn22_completed_key_cannot_be_completed_again(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_completed_key(uow)
+        other = StoredResponse(200, "application/json", b"{}")
+        # Act / Assert
+        with uow, pytest.raises(RuntimeError, match="no pending idempotency key"):
+            uow.idempotency_keys.complete(_ROUTE, _KEY, other)
+        assert _stored_key(uow) == _COMPLETED
+
+    @pytest.mark.parametrize(
+        "operation",
+        [
+            pytest.param(_claim_via, id="claim"),
+            pytest.param(_find_key_via, id="find"),
+            pytest.param(_complete_via, id="complete"),
+            pytest.param(_savepoint_via, id="savepoint"),
+        ],
+    )
+    def test_rn22_idempotency_keys_and_savepoint_are_unusable_outside_the_block(
+        self, uow: UnitOfWork, operation: Callable[[UnitOfWork], object]
+    ) -> None:
+        # Arrange
+        with uow:
+            pass
+        # Act / Assert
+        with pytest.raises(RuntimeError, match="outside its with block"):
+            operation(uow)
+
+    @pytest.mark.parametrize(
+        "use",
+        [
+            pytest.param(_claim_in, id="claim"),
+            pytest.param(_find_key_in, id="find"),
+            pytest.param(_complete_in, id="complete"),
+        ],
+    )
+    def test_rn22_idempotency_repository_kept_after_leaving_is_unusable(
+        self, uow: UnitOfWork, use: Callable[[object], object]
+    ) -> None:
+        # Arrange
+        with uow:
+            repository = _idempotency_keys_of(uow)
+        # Act / Assert
+        with pytest.raises(RuntimeError, match="outside its with block"):
+            use(repository)
+
+    # ------------------------------------------------------------------ savepoint
+
+    def test_rn22_savepoint_without_error_keeps_its_writes(self, uow: UnitOfWork) -> None:
+        # Act
+        with uow:
+            with uow.savepoint():
+                uow.ledger_entries.add(_LEDGER_ENTRY)
+                uow.batches.add(_BATCH)
+            uow.commit()
+        # Assert
+        assert _stored_ledger_entries(uow) == (_LEDGER_ENTRY,)
+        assert _stored_batch(uow, _BATCH.content_hash) == _BATCH
+
+    def test_rn22_savepoint_error_undoes_only_its_writes_and_propagates(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Act: written before the savepoint, then four kinds of writes inside it
+        with uow:
+            uow.ledger_entries.add(_LEDGER_ENTRY)
+            with pytest.raises(_AbortError):
+                _write_in_a_savepoint_then_abort(uow)
+            # Assert: the transaction goes on, seeing only what came before the savepoint
+            assert uow.ledger_entries.list_all() == (_LEDGER_ENTRY,)
+            assert uow.settlements.list_all() == ()
+            assert uow.contracts.list_all() == ()
+            assert uow.batches.find_by_hash(_BATCH.content_hash) is None
+            uow.commit()
+        assert _stored_ledger_entries(uow) == (_LEDGER_ENTRY,)
+        assert _stored_batch(uow, _BATCH.content_hash) is None
+
+    def test_rn21_rn22_conflict_in_a_savepoint_keeps_the_key_claimed_before_it(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Arrange: what RN-22 does for a 409 of ConflictingRecordError
+        conflict = StoredResponse(409, "application/problem+json", b'{"status":409}')
+        _commit_ledger_entries(uow, _LEDGER_ENTRY)
+        # Act
+        with uow:
+            uow.idempotency_keys.claim(_ROUTE, _KEY, _REQUEST_HASH)
+            with pytest.raises(ConflictingRecordError):
+                _conflict_in_a_savepoint(uow)
+            uow.idempotency_keys.complete(_ROUTE, _KEY, conflict)
+            uow.commit()
+        # Assert: the batch is rolled back as a whole, the key is stored with the 409
+        assert _stored_ledger_entries(uow) == (_LEDGER_ENTRY,)
+        assert _stored_batch(uow, _BATCH.content_hash) is None
+        assert _stored_key(uow) == IdempotencyRecord(_ROUTE, _KEY, _REQUEST_HASH, conflict)
+
+    def test_rn22_claim_inside_a_failed_savepoint_is_undone(self, uow: UnitOfWork) -> None:
+        # Act
+        with uow:
+            with pytest.raises(_AbortError):
+                _claim_in_a_savepoint_then_abort(uow)
+            assert uow.idempotency_keys.find(_ROUTE, _KEY) is None
+            uow.commit()
+        # Assert
+        assert _stored_key(uow) is None

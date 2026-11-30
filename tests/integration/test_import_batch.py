@@ -8,8 +8,8 @@ overlapping keys given in opposite order (no deadlock, thanks to the key-ordered
 These tests commit for real; the `engine` fixture truncates every table at the end.
 """
 
-import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from types import TracebackType
 from typing import Self
 
@@ -21,6 +21,7 @@ from conciliacao.application.import_batch import ImportBatch, ImportBatchResult
 from conciliacao.application.ports import (
     BatchRepository,
     ContractRepository,
+    IdempotencyKeyRepository,
     LedgerEntryRepository,
     SettlementRepository,
     UnitOfWork,
@@ -31,9 +32,9 @@ from conciliacao.domain.errors import ConflictingRecordError
 from conciliacao.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from tests.builders import brl, make_ledger_entry, make_parsed_batch, make_settlement
 from tests.integration.concurrency import (
-    LOCK_WAIT_TIMEOUT_SECONDS,
     RESULT_TIMEOUT_SECONDS,
     ConcurrentUnitOfWork,
+    Pause,
     wait_until_backend_waits_on_a_lock,
 )
 
@@ -128,27 +129,10 @@ def test_rn21_conflict_in_the_middle_of_the_batch_writes_nothing_not_even_the_ba
 # ---------------------------------------------------------------- concurrent
 
 
-class _Pause:
-    """Lets the main thread hold a transaction at a chosen point, then release it."""
-
-    def __init__(self) -> None:
-        self.reached = threading.Event()
-        self.release = threading.Event()
-
-    def __call__(self) -> None:
-        self.reached.set()
-        if not self.release.wait(RESULT_TIMEOUT_SECONDS):
-            raise TimeoutError("the paused transaction was never released")
-
-    def wait_until_reached(self) -> None:
-        if not self.reached.wait(LOCK_WAIT_TIMEOUT_SECONDS):
-            pytest.fail("the first transaction never reached its pause point")
-
-
 class _PausingLedgerEntryRepository:
     """Pauses right after the first ledger entry is written (its row lock is held)."""
 
-    def __init__(self, inner: LedgerEntryRepository, pause: _Pause | None) -> None:
+    def __init__(self, inner: LedgerEntryRepository, pause: Pause | None) -> None:
         self._inner = inner
         self._pause = pause
 
@@ -177,8 +161,8 @@ class _PausingUnitOfWork:
         self,
         inner: SqlAlchemyUnitOfWork,
         *,
-        after_first_ledger_entry: _Pause | None = None,
-        before_commit: _Pause | None = None,
+        after_first_ledger_entry: Pause | None = None,
+        before_commit: Pause | None = None,
         fail_before_commit: bool = False,
     ) -> None:
         self._inner = inner
@@ -203,6 +187,13 @@ class _PausingUnitOfWork:
     @property
     def batches(self) -> BatchRepository:
         return self._inner.batches
+
+    @property
+    def idempotency_keys(self) -> IdempotencyKeyRepository:
+        return self._inner.idempotency_keys
+
+    def savepoint(self) -> AbstractContextManager[None]:
+        return self._inner.savepoint()
 
     def __enter__(self) -> Self:
         self._inner.__enter__()
@@ -235,7 +226,7 @@ def test_rn20_concurrent_import_of_the_same_batch_waits_and_returns_already_exis
     # Arrange
     entries = (make_ledger_entry(transaction_id="TX-1"), make_ledger_entry(transaction_id="TX-2"))
     parsed = make_parsed_batch(*entries)
-    pause = _Pause()
+    pause = Pause()
     first = _PausingUnitOfWork(uow, before_commit=pause)
     with ThreadPoolExecutor(max_workers=2) as executor:
         try:
@@ -265,7 +256,7 @@ def test_rn20_concurrent_batches_with_overlapping_keys_in_opposite_order_do_not_
     # file order, A would hold TX-1 and wait for TX-2 while B holds TX-2 and waits for TX-1.
     tx_1, tx_2 = make_ledger_entry(transaction_id="TX-1"), make_ledger_entry(transaction_id="TX-2")
     batch_a, batch_b = make_parsed_batch(tx_1, tx_2), make_parsed_batch(tx_2, tx_1)
-    pause = _Pause()
+    pause = Pause()
     first = _PausingUnitOfWork(uow, after_first_ledger_entry=pause)
     with ThreadPoolExecutor(max_workers=2) as executor:
         try:
@@ -295,7 +286,7 @@ def test_rn20_concurrent_import_of_the_same_batch_stores_it_when_the_first_one_r
     # Arrange: the first import writes the batch row and its records, then fails uncommitted
     entries = (make_ledger_entry(transaction_id="TX-1"), make_ledger_entry(transaction_id="TX-2"))
     parsed = make_parsed_batch(*entries)
-    pause = _Pause()
+    pause = Pause()
     first = _PausingUnitOfWork(uow, before_commit=pause, fail_before_commit=True)
     with ThreadPoolExecutor(max_workers=2) as executor:
         try:

@@ -167,3 +167,48 @@ def test_env_requires_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
     # Act / Assert
     with pytest.raises(RuntimeError, match="DATABASE_URL"):
         command.upgrade(_config(StringIO()), "head", sql=True)
+
+
+# ---------------------------------------------------------------- 0004 (RN-22)
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "CREATE TABLE idempotency_keys (",
+        "route VARCHAR NOT NULL",
+        "idempotency_key VARCHAR NOT NULL",
+        "request_hash VARCHAR(64) NOT NULL",
+        "response_status INTEGER,",
+        "response_media_type VARCHAR,",
+        "response_body BYTEA,",
+        "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL",
+        "CONSTRAINT pk_idempotency_keys PRIMARY KEY (id)",
+        "CONSTRAINT uq_idempotency_keys_route_idempotency_key UNIQUE (route, idempotency_key)",
+    ],
+)
+def test_rn22_upgrade_creates_the_idempotency_keys_table(upgrade_sql: str, fragment: str) -> None:
+    # Assert
+    assert fragment in upgrade_sql
+
+
+def test_rn22_model_checks_of_idempotency_keys_match_the_migration(upgrade_sql: str) -> None:
+    # Arrange
+    expected = {
+        f"CONSTRAINT {constraint.name} CHECK ({constraint.sqltext})"
+        for constraint in Base.metadata.tables["idempotency_keys"].constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    # Act
+    missing = {fragment for fragment in expected if fragment not in upgrade_sql}
+    # Assert
+    assert len(expected) == 6
+    assert missing == set()
+
+
+def test_rn22_downgrade_of_0004_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setenv("DATABASE_URL", _DUMMY_URL)
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="Downgrade of revision 0004 is not supported"):
+        command.downgrade(_config(StringIO()), "0004:0003", sql=True)

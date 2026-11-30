@@ -11,7 +11,7 @@ status says it all), ``title`` (the HTTP status phrase), ``status``, ``detail`` 
 | `InvalidBatchError`, invalid query parameters or JSON body | 422 |
 | `InvalidContractError`, `InvalidFeeRateError` | 422 |
 | `CurrencyMismatchError`, `InvalidCurrencyError` | 422 |
-| `ConflictingRecordError` | 409 |
+| `ConflictingRecordError`, `IdempotencyKeyReusedError` | 409 |
 | `PayloadTooLargeError` | 413 |
 | `UnsupportedMediaTypeError` | 415 |
 | other HTTP errors of the framework (unknown route, method) | their status |
@@ -41,6 +41,7 @@ from conciliacao.domain.errors import (
     BatchValidationError,
     ConflictingRecordError,
     CurrencyMismatchError,
+    IdempotencyKeyReusedError,
     InvalidBatchError,
     InvalidContractError,
     InvalidCurrencyError,
@@ -126,11 +127,21 @@ def _invalid_batch(request: Request, error: Exception) -> Response:
     return _rejected(request, 422, error, "the batch is invalid; nothing was stored")
 
 
-def _conflicting_record(request: Request, error: Exception) -> Response:
+def conflicting_record_response(request: Request, error: Exception) -> JSONResponse:
+    """409 of a `ConflictingRecordError` (RN-21), logged as rejected.
+
+    Public so that RN-22 can store this same response for an ``Idempotency-Key``.
+    """
     detail = (
         "a record of the batch already exists with the same business key and different "
         "content; nothing was stored"
     )
+    return _rejected(request, 409, error, detail)
+
+
+def _idempotency_key_reused(request: Request, error: Exception) -> Response:
+    # Fixed text: neither the key nor anything of the request is echoed (RN-22).
+    detail = "the Idempotency-Key was already used with a different request; nothing was stored"
     return _rejected(request, 409, error, detail)
 
 
@@ -214,7 +225,8 @@ def _http_error(request: Request, exception: Exception) -> Response:
 _HANDLERS: dict[type[Exception], Callable[[Request, Exception], Response]] = {
     BatchValidationError: _batch_validation,
     InvalidBatchError: _invalid_batch,
-    ConflictingRecordError: _conflicting_record,
+    ConflictingRecordError: conflicting_record_response,
+    IdempotencyKeyReusedError: _idempotency_key_reused,
     # The more specific InvalidFeeRateError is listed too: Starlette picks by the MRO.
     InvalidContractError: _invalid_contract,
     InvalidFeeRateError: _invalid_fee_rate,

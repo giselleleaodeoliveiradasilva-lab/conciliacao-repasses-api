@@ -22,17 +22,23 @@ Batches (RN-20) are written with ``INSERT ... ON CONFLICT (content_hash) DO NOTH
 RETURNING``: a concurrent import of the same batch waits for the first one and then gets
 "not inserted", never a unique violation.
 
+Idempotency keys (RN-22) are claimed with ``INSERT ... ON CONFLICT (route, idempotency_key)
+DO NOTHING RETURNING``: a concurrent request with the same key waits for the first one's
+transaction, then gets "not claimed" (it committed) or claims the key (it rolled back). The
+response is stored with an ``UPDATE`` restricted to the pending row of the key.
+
 Reads are ordered by the surrogate primary key (insertion order): deterministic and free of
 text collation (ADR-0008 item 1). The reconciliation engine sorts by key anyway (RN-16).
 """
 
 from collections.abc import Callable
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.inspection import inspect
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
+from conciliacao.application.ports import IdempotencyRecord, StoredResponse
 from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
@@ -51,6 +57,7 @@ from conciliacao.infrastructure.db.models import (
     Base,
     BatchModel,
     ContractModel,
+    IdempotencyKeyModel,
     LedgerEntryModel,
     SettlementModel,
 )
@@ -209,3 +216,73 @@ class SqlAlchemyBatchRepository(_SessionRepository):
             select(BatchModel).where(BatchModel.content_hash == content_hash)
         ).one_or_none()
         return None if model is None else batch_from_model(model)
+
+
+def _idempotency_record(model: IdempotencyKeyModel) -> IdempotencyRecord:
+    """The record of a row; the response is ``None`` only while the claim is pending."""
+    response = None
+    if (
+        model.response_status is not None
+        and model.response_media_type is not None
+        and model.response_body is not None
+    ):
+        response = StoredResponse(
+            model.response_status, model.response_media_type, bytes(model.response_body)
+        )
+    return IdempotencyRecord(model.route, model.idempotency_key, model.request_hash, response)
+
+
+class SqlAlchemyIdempotencyKeyRepository(_SessionRepository):
+    """`IdempotencyKeyRepository` on ``idempotency_keys``, unique by ``(route, key)``."""
+
+    def claim(self, route: str, key: str, request_hash: str) -> bool:
+        """Insert a pending row for ``(route, key)`` unless one exists (RN-22).
+
+        ``ON CONFLICT (route, idempotency_key) DO NOTHING``: an uncommitted row with the same
+        key makes this insert wait for its transaction, then skip it (it committed) or
+        insert (it rolled back); the unique violation never surfaces.
+        """
+        statement = (
+            insert(IdempotencyKeyModel)
+            .values(route=route, idempotency_key=key, request_hash=request_hash)
+            .on_conflict_do_nothing(
+                index_elements=[IdempotencyKeyModel.route, IdempotencyKeyModel.idempotency_key]
+            )
+            .returning(IdempotencyKeyModel.id)
+        )
+        return self._session.execute(statement).first() is not None
+
+    def find(self, route: str, key: str) -> IdempotencyRecord | None:
+        """Return the record of ``(route, key)``, or ``None`` if there is none."""
+        model = self._session.scalars(
+            select(IdempotencyKeyModel).where(
+                IdempotencyKeyModel.route == route, IdempotencyKeyModel.idempotency_key == key
+            )
+        ).one_or_none()
+        return None if model is None else _idempotency_record(model)
+
+    def complete(self, route: str, key: str, response: StoredResponse) -> None:
+        """Store `response` in the pending row of ``(route, key)``.
+
+        Raises:
+            RuntimeError: No pending row (never claimed, or already completed).
+        """
+        statement = (
+            update(IdempotencyKeyModel)
+            .where(
+                IdempotencyKeyModel.route == route,
+                IdempotencyKeyModel.idempotency_key == key,
+                IdempotencyKeyModel.response_status.is_(None),
+            )
+            .values(
+                response_status=response.status_code,
+                response_media_type=response.media_type,
+                response_body=response.body,
+            )
+            .returning(IdempotencyKeyModel.id)
+            .execution_options(synchronize_session=False)
+        )
+        if self._session.execute(statement).first() is None:
+            raise RuntimeError(f"no pending idempotency key of {route} to complete")
+        # A row loaded earlier by `find` must not shadow the new values.
+        self._session.expire_all()

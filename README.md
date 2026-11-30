@@ -221,14 +221,34 @@ A ordem é `415` → `413` → `422`. Os `422` citam o campo (nomes longos corta
 caracteres de controle escapados), nunca o valor enviado. `GET /contracts` com qualquer parâmetro de
 query também responde `422`.
 
-> **Pendente (RN-22):** o cabeçalho `Idempotency-Key` ainda **não** é suportado, nem em
-> `POST /batches` nem em `POST /contracts`. Por decisão da usuária, ele fica para o incremento 6c;
-> até lá, é ignorado. Reenviar o mesmo arquivo continua seguro pela idempotência do hash do lote
-> (RN-20: `200`, nada gravado). Reenviar o mesmo contrato, **não**: cada reenvio (por exemplo, uma
-> retentativa após timeout) grava um contrato duplicado, e a conciliação das transações da vigência
-> repetida fica `PENDENTE` por contrato ambíguo (`AmbiguousContractError`, RN-06). A exceção são as
-> chaves com mais de uma liquidação, que continuam `DUPLICADO` (RN-14, RN-15), porque não buscam
-> contrato.
+#### Reenvio seguro com `Idempotency-Key` (RN-22)
+
+`POST /batches` e `POST /contracts` aceitam o cabeçalho opcional `Idempotency-Key` (de 1 a 128
+caracteres ASCII de `!` a `~`, sem espaço; um UUID serve). Reenviar a **mesma requisição** com a
+mesma chave — por exemplo, numa retentativa depois de um timeout — devolve a resposta guardada
+(mesmo status e mesmo corpo), sem gravar de novo:
+
+```bash
+curl -i -X POST "http://127.0.0.1:8000/contracts" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 8b1f3c2e-6a4d-4f0e-9b7a-1c2d3e4f5a6b" \
+  --data-binary @contrato.json
+```
+
+| Situação (com `Idempotency-Key`) | Resposta |
+|---|---|
+| Primeira requisição com a chave | a da rota (`201`, `200` ou `409` de registro conflitante), guardada para a chave |
+| Mesma chave e mesma requisição (corpo byte a byte, query e media type) | a resposta guardada, sem novo efeito; só o `X-Correlation-ID` é novo |
+| Mesma chave e outra requisição (inclusive o mesmo JSON com outra ordem de chaves ou outros espaços) | `409`, não guardado |
+| Chave fora do formato ou cabeçalho repetido | `422` (o valor nunca é ecoado) |
+| `413`, `415` e `422` da requisição | não são guardados: corrija e reenvie com a mesma chave |
+
+- A chave vale por rota: a mesma chave em `POST /batches` e em `POST /contracts` são entradas diferentes.
+- Duas requisições simultâneas com a mesma chave: a segunda espera a primeira e repete a resposta dela.
+- No MVP, as chaves não expiram.
+- Sem o cabeçalho, nada muda: reenviar o mesmo arquivo continua seguro pelo hash do lote (RN-20), mas
+  reenviar o mesmo contrato sem chave grava um contrato duplicado (a conciliação da vigência repetida
+  fica `PENDENTE` por contrato ambíguo, RN-06). Para contratos, envie sempre uma `Idempotency-Key`.
 
 ## Roadmap
 
@@ -237,6 +257,6 @@ query também responde `422`.
 - [x] 3. Motor de conciliação (domínio puro)
 - [x] 4. Persistência e migrações
 - [x] 5. Importação CSV idempotente
-- [ ] 6. API REST (6a — base da API e `POST /batches` — entregue; 6b — cadastro e listagem de contratos — entregue)
+- [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
 - [ ] 7. Auditoria com hash encadeado e estorno/ajuste
 - [ ] 8. Docker, CI e exemplos de uso
