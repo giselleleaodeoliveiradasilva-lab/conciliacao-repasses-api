@@ -1,5 +1,5 @@
 """In-memory `UnitOfWork`: explicit commit, rollback of everything not committed (RN-21),
-savepoints (RN-22)."""
+savepoints (RN-22), stored results and audit events (RN-30 to RN-33)."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -8,14 +8,18 @@ from types import TracebackType
 from typing import Self
 
 from conciliacao.application.ports import IdempotencyRecord
+from conciliacao.domain.audit import AuditEvent
 from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
+from conciliacao.domain.stored_result import StoredReconciliationResult
 from tests.fakes.repositories import (
+    InMemoryAuditEventRepository,
     InMemoryBatchRepository,
     InMemoryContractRepository,
     InMemoryIdempotencyKeyRepository,
     InMemoryLedgerEntryRepository,
+    InMemoryReconciliationResultRepository,
     InMemorySettlementRepository,
 )
 
@@ -27,6 +31,8 @@ class _State:
     contracts: list[Contract] = field(default_factory=list)
     batches: dict[str, Batch] = field(default_factory=dict)
     idempotency_keys: dict[tuple[str, str], IdempotencyRecord] = field(default_factory=dict)
+    reconciliation_results: list[StoredReconciliationResult] = field(default_factory=list)
+    audit_events: list[AuditEvent] = field(default_factory=list)
 
     def copy(self) -> "_State":
         # Entities and records are immutable, so shallow copies of the collections are enough.
@@ -36,6 +42,8 @@ class _State:
             list(self.contracts),
             dict(self.batches),
             dict(self.idempotency_keys),
+            list(self.reconciliation_results),
+            list(self.audit_events),
         )
 
     def restore(self, snapshot: "_State") -> None:
@@ -49,6 +57,8 @@ class _State:
         self.batches.update(snapshot.batches)
         self.idempotency_keys.clear()
         self.idempotency_keys.update(snapshot.idempotency_keys)
+        self.reconciliation_results[:] = snapshot.reconciliation_results
+        self.audit_events[:] = snapshot.audit_events
 
 
 @dataclass
@@ -59,6 +69,8 @@ class _Transaction:
     contracts: InMemoryContractRepository
     batches: InMemoryBatchRepository
     idempotency_keys: InMemoryIdempotencyKeyRepository
+    reconciliation_results: InMemoryReconciliationResultRepository
+    audit_events: InMemoryAuditEventRepository
 
 
 class FakeUnitOfWork:
@@ -100,6 +112,14 @@ class FakeUnitOfWork:
     def idempotency_keys(self) -> InMemoryIdempotencyKeyRepository:
         return self._require_transaction().idempotency_keys
 
+    @property
+    def reconciliation_results(self) -> InMemoryReconciliationResultRepository:
+        return self._require_transaction().reconciliation_results
+
+    @property
+    def audit_events(self) -> InMemoryAuditEventRepository:
+        return self._require_transaction().audit_events
+
     def _new_batch_repository(self, records: dict[str, Batch]) -> InMemoryBatchRepository:
         """Build the batch repository of a transaction; tests override it to inject races."""
         return InMemoryBatchRepository(records)
@@ -121,6 +141,10 @@ class FakeUnitOfWork:
             contracts=InMemoryContractRepository(state.contracts),
             batches=self._new_batch_repository(state.batches),
             idempotency_keys=self._new_idempotency_key_repository(state.idempotency_keys),
+            reconciliation_results=InMemoryReconciliationResultRepository(
+                state.reconciliation_results
+            ),
+            audit_events=InMemoryAuditEventRepository(state.audit_events),
         )
         return self
 
@@ -137,6 +161,8 @@ class FakeUnitOfWork:
         transaction.contracts.close()
         transaction.batches.close()
         transaction.idempotency_keys.close()
+        transaction.reconciliation_results.close()
+        transaction.audit_events.close()
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:

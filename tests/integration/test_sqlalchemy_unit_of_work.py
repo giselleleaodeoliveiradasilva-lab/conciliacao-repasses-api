@@ -21,7 +21,12 @@ from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import ConflictingRecordError
 from conciliacao.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from tests.builders import brl, make_contract, make_ledger_entry, make_settlement
-from tests.contracts.unit_of_work_contract import IdempotencyContract, UnitOfWorkContract
+from tests.contracts.unit_of_work_contract import (
+    AuditEventContract,
+    IdempotencyContract,
+    ReconciliationResultContract,
+    UnitOfWorkContract,
+)
 from tests.integration.concurrency import (
     RESULT_TIMEOUT_SECONDS,
     ConcurrentUnitOfWork,
@@ -33,7 +38,9 @@ pytestmark = pytest.mark.integration
 type _Record = LedgerEntry | Settlement
 
 
-class TestSqlAlchemyUnitOfWork(UnitOfWorkContract, IdempotencyContract):
+class TestSqlAlchemyUnitOfWork(
+    UnitOfWorkContract, IdempotencyContract, ReconciliationResultContract, AuditEventContract
+):
     @pytest.fixture
     def uow(self, session_factory: sessionmaker[Session]) -> UnitOfWork:
         return SqlAlchemyUnitOfWork(session_factory)

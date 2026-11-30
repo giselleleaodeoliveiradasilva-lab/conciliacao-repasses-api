@@ -30,6 +30,8 @@ def test_rn20_rn21_rn41_upgrade_head_creates_the_financial_tables(
         "settlements",
         "batches",
         "idempotency_keys",  # RN-22, revision 0004
+        "reconciliation_results",  # RN-30, revision 0005
+        "audit_events",  # RN-31 to RN-33, revision 0005
     }
 
 

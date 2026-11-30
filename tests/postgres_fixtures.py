@@ -6,6 +6,14 @@ test that depends on the database is **skipped with an explicit reason** (shown 
 it never passes silently. With ``REQUIRE_DOCKER=1`` the unavailability is a failure instead
 (see `tests.integration.docker_support`). The schema is created only by
 ``alembic upgrade head`` (never ``metadata.create_all()``).
+
+Cleanup of committed data (`truncate_all_tables`, ADR-0014): ``reconciliation_results`` and
+``audit_events`` have a trigger that refuses ``UPDATE``, ``DELETE`` and ``TRUNCATE``
+(RN-32). The cleanup transaction runs ``SET LOCAL session_replication_role = replica``, which
+makes PostgreSQL skip ordinary triggers, ``TRUNCATE`` ones included, **only in that
+transaction**: the trigger is never disabled (no DDL) and every other transaction, production
+included, stays protected. It requires a superuser, which the test container user is; the
+behavior is checked in ``tests/integration/test_audit_schema.py``.
 """
 
 import os
@@ -27,6 +35,16 @@ from tests.integration.docker_support import (
 )
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
+
+_TABLES = (
+    "ledger_entries",
+    "settlements",
+    "contracts",
+    "batches",
+    "idempotency_keys",
+    "reconciliation_results",
+    "audit_events",
+)
 
 
 def alembic_config() -> Config:
@@ -53,24 +71,30 @@ def migrated_engine(database_url: str) -> Iterator[Engine]:
     engine.dispose()
 
 
+def truncate_all_tables(engine: Engine) -> None:
+    """Empty every table of the schema, append-only ones included, and restart identities.
+
+    ``SET LOCAL`` limits the replica role to this transaction, so the append-only trigger is
+    skipped here and nowhere else (RN-32 stays enforced for every other transaction).
+    """
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        conn.execute(text(f"TRUNCATE {', '.join(_TABLES)} RESTART IDENTITY"))
+
+
 @pytest.fixture
 def engine(migrated_engine: Engine, database_url: str) -> Iterator[Engine]:
     """Engine built by the project factory on the migrated database; tables left empty.
 
-    For tests that commit for real: every table is truncated when the test ends.
+    For tests that commit for real: every table is emptied when the test ends
+    (`truncate_all_tables`).
     """
     del migrated_engine  # requested only so that the schema exists
     database_engine = create_database_engine(database_url)
     try:
         yield database_engine
     finally:
-        with database_engine.begin() as conn:
-            conn.execute(
-                text(
-                    "TRUNCATE ledger_entries, settlements, contracts, batches, idempotency_keys "
-                    "RESTART IDENTITY"
-                )
-            )
+        truncate_all_tables(database_engine)
         database_engine.dispose()
 
 

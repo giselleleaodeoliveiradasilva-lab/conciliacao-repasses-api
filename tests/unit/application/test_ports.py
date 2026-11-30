@@ -1,0 +1,47 @@
+"""Surface of the ports (RN-16, RN-32).
+
+RN-32: the audit trail and the reconciliation results are append-only, so their repository
+ports expose only insertion and reading, never an update or a removal.
+"""
+
+import inspect
+
+import pytest
+
+from conciliacao.application.ports import (
+    AuditEventRepository,
+    Clock,
+    IdGenerator,
+    ReconciliationResultRepository,
+)
+
+
+def _public_methods(port: type) -> set[str]:
+    return {
+        name
+        for name, member in inspect.getmembers(port, inspect.isfunction)
+        if not name.startswith("_")
+    }
+
+
+@pytest.mark.parametrize(
+    ("port", "methods"),
+    [
+        pytest.param(AuditEventRepository, {"add", "last_for_append", "list_all"}, id="events"),
+        pytest.param(ReconciliationResultRepository, {"add", "current", "list_all"}, id="results"),
+    ],
+)
+def test_rn32_append_only_repositories_expose_only_insert_and_read(
+    port: type, methods: set[str]
+) -> None:
+    # Act / Assert
+    assert _public_methods(port) == methods
+
+
+@pytest.mark.parametrize(
+    ("port", "methods"),
+    [pytest.param(Clock, {"now"}, id="clock"), pytest.param(IdGenerator, {"new_id"}, id="ids")],
+)
+def test_rn16_time_and_identifiers_come_from_injected_ports(port: type, methods: set[str]) -> None:
+    # Act / Assert
+    assert _public_methods(port) == methods

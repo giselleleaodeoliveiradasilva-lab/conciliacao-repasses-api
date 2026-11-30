@@ -203,12 +203,16 @@ Qualquer outra transição lança `InvalidTransitionError`.
 Toda transição de estado gera um `EventoAuditoria` contendo: identificador, tipo do evento, entidade afetada, estado anterior, estado novo, motivo (obrigatório em ações manuais), autor (`sistema` para o motor), instante em UTC e `correlation_id`.
 
 ### RN-32 — Trilha append-only
-- O repositório de auditoria expõe apenas inserção e leitura.
-- No banco, um trigger impede `UPDATE` e `DELETE` na tabela de eventos.
+- O repositório de auditoria e o de resultados de conciliação expõem apenas inserção e leitura.
+- No banco, um trigger impede `UPDATE`, `DELETE` e `TRUNCATE` na tabela de eventos (`audit_events`) e na de resultados de conciliação (`reconciliation_results`).
 
 ### RN-33 — Hash encadeado (evidência de adulteração)
 - Cada evento armazena `hash_anterior` e `hash` = `SHA-256(hash_anterior + JSON canônico do evento)`.
   - JSON canônico: chaves ordenadas, sem espaços, UTF-8, `Decimal` serializado como string, datas em ISO 8601 UTC.
+    - O instante do evento é escrito em ISO 8601 UTC com microssegundos e sufixo `Z` (ex.: `2026-11-30T12:34:56.123456Z`).
+    - Valores ausentes aparecem como `null` explícito.
+    - O JSON contém todos os campos do evento, exceto o próprio `hash`.
+    - Caracteres não ASCII aparecem como estão, sem escape `\uXXXX`; aspas, barra invertida e caracteres de controle (U+0000 a U+001F) são escapados como no `json.dumps` do Python.
 - O primeiro evento usa `hash_anterior` = 64 caracteres `0`.
 - A cadeia é única e a inserção é serializada (bloqueio no banco) para garantir a ordem.
 - Existe um caso de uso de **verificação da cadeia** que recalcula os hashes e aponta o primeiro evento inconsistente.

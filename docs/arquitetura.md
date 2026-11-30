@@ -30,8 +30,8 @@ As regras são verificadas automaticamente pelo **import-linter** (contratos em 
 - **domain** — `Money`, entidades imutáveis (`@dataclass(frozen=True)`), enums de status/divergência, cálculo do líquido esperado, correspondência por chave, motor de conciliação como função pura:
   `reconcile(settlements, ledger_entries, contracts, calendar, reference_date) -> tuple[ReconciliationResult, ...]` (`conciliacao.domain.reconciliation`).
   - A porta `SettlementCalendar` (Protocol) e sua implementação pura `CalendarDaysCalendar` ficam no domínio (`domain/settlement_calendar.py`), e não na `application`: o motor recebe o calendário como parâmetro e o domínio não pode importar `application` (RN-17, [ADR-0007](adr/0007-portas-do-motor-puro-no-dominio.md)). Uma futura `BusinessDaysCalendar` que dependa de I/O (feriados) poderá ser implementada fora do domínio, apenas satisfazendo o Protocol.
-- **application** — casos de uso (`ImportBatch`, `RunReconciliation`, `RegisterAdjustment`, `VerifyAuditChain`), portas (`Repository`, `UnitOfWork`, `Clock`), montagem dos eventos de auditoria e do hash encadeado.
-- **infrastructure** — modelos e repositórios SQLAlchemy, migrações Alembic, trigger append-only, parser CSV estrito, `pydantic-settings`.
+- **application** — casos de uso (`ImportBatch`, `RunReconciliation`, `RegisterAdjustment`, `VerifyAuditChain`), portas (`Repository`, `UnitOfWork`, `Clock`, `IdGenerator`), montagem dos eventos de auditoria e do hash encadeado (`AppendAuditEvent`, `canonical_json`, `audit_event_hash`).
+- **infrastructure** — modelos e repositórios SQLAlchemy, migrações Alembic, trigger append-only, parser CSV estrito, relógio do sistema e gerador de UUID4 (`infrastructure/system.py`, únicos leitores do relógio e do gerador aleatório), `pydantic-settings`.
 - **api** — rotas REST, validação de entrada (Pydantic strict), `Idempotency-Key` (RN-22, [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md)), conversão de erros para RFC 9457.
 
 ## Persistência
@@ -45,7 +45,7 @@ Decisões registradas no [ADR-0008](adr/0008-decisoes-de-persistencia-do-esquema
 - Limite numérico (RN-41): magnitude acima de `NUMERIC(18,2)` / `NUMERIC(9,6)` é rejeitada pelo banco (`numeric field overflow`), nunca truncada. **Casas decimais extras, porém, são arredondadas em silêncio pelo PostgreSQL** (meio para longe do zero) na coerção ao tipo da coluna, antes de qualquer `CHECK`: um `INSERT` direto de `100.005` vira `100.01`, e `0.0199995` em `fee_rate` vira `0.020000`. A proteção da RN-01 é gravar **exclusivamente via domínio e mapeadores**: `Money` rejeita mais de 2 casas e `Contract` rejeita taxa com mais de 6.
   - **Requisito para os repositórios (incremento 4b):** toda escrita passa pelas entidades de domínio e por `infrastructure/db/mappers.py`; nunca `INSERT`/`UPDATE` com valores crus vindos da borda. O teste de caracterização `test_rn01_rn41_database_silently_rounds_extra_decimal_places_on_direct_insert` documenta esse comportamento do banco.
 - Repositórios e Unit of Work ([ADR-0009](adr/0009-repositorios-idempotentes-e-unit-of-work.md)):
-  - Portas em `application/ports.py` (`typing.Protocol`, sem SQLAlchemy): `LedgerEntryRepository`, `SettlementRepository` e `ContractRepository` (`add`, `list_all`), `BatchRepository` (`add`, `find_by_hash`), `IdempotencyKeyRepository` (`claim`, `find`, `complete`, RN-22) e `UnitOfWork` (gerenciador de contexto com os cinco repositórios, `savepoint()` e `commit()` explícito; sair sem commit ou por exceção desfaz o que não foi confirmado; exceção saindo de um `savepoint()` desfaz só o que foi escrito dentro dele).
+  - Portas em `application/ports.py` (`typing.Protocol`, sem SQLAlchemy): `LedgerEntryRepository`, `SettlementRepository` e `ContractRepository` (`add`, `list_all`), `BatchRepository` (`add`, `find_by_hash`), `IdempotencyKeyRepository` (`claim`, `find`, `complete`, RN-22), `ReconciliationResultRepository` (`add`, `current`, `list_all`, RN-30) e `AuditEventRepository` (`last_for_append`, `add`, `list_all`, RN-31 a RN-33), só inserção e leitura nos dois últimos (RN-32), e `UnitOfWork` (gerenciador de contexto com os sete repositórios, `savepoint()` e `commit()` explícito; sair sem commit ou por exceção desfaz o que não foi confirmado; exceção saindo de um `savepoint()` desfaz só o que foi escrito dentro dele). Também as portas `Clock` (`now()`) e `IdGenerator` (`new_id()`), injetadas (RN-16).
   - Implementações em `infrastructure/db/`: `repositories.py` (`SqlAlchemy*Repository`), `unit_of_work.py` (`SqlAlchemyUnitOfWork`, que recebe um `sessionmaker`) e `session.py` (`create_database_engine(url)` com `READ COMMITTED` e `create_session_factory(engine)`). Escrita e leitura sempre via `mappers.py`; só entidades de domínio cruzam as portas.
   - RN-21: lançamentos e liquidações são gravados com `INSERT ... ON CONFLICT (chave de negócio) DO NOTHING RETURNING`; se nada for inserido, o registro existente é lido e comparado com a entidade inteira (idêntico → no-op; diferente → `ConflictingRecordError`, sem sobrescrever). Na corrida pela **mesma chave**, o PostgreSQL faz a segunda transação esperar a primeira, então a violação de `UNIQUE` não vaza. O alvo do conflito é só a chave de negócio, então violações de `CHECK` continuam aparecendo como erro do banco. A atomicidade do lote vem do rollback da UoW.
   - Lotes (RN-20): tabela `batches` (migração `0002`) com `UNIQUE (content_hash)`, `CHECK` do formato do hash (`^[0-9a-f]{64}$`) e do `batch_type` (valores de `BatchType`). `SqlAlchemyBatchRepository.add` usa `INSERT ... ON CONFLICT (content_hash) DO NOTHING RETURNING` e devolve se gravou; `find_by_hash` lê pelo hash.
@@ -55,6 +55,56 @@ Decisões registradas no [ADR-0008](adr/0008-decisoes-de-persistencia-do-esquema
   - Fakes com a mesma semântica em `tests/fakes/` (`InMemory*Repository`, `FakeUnitOfWork`), verificados pela mesma bateria de contrato (`tests/contracts/unit_of_work_contract.py`) que roda contra o SQLAlchemy em `tests/integration/`.
 - Fora do banco, por decisão: não há `CHECK (valid_from <= valid_until)` nem exclusion constraint contra sobreposição de contratos; a unicidade do contrato vigente é garantida pelo domínio (`AmbiguousContractError`, RN-06).
 - Ordenação: a ordem determinística vem do domínio (`match_by_key`, RN-16), e não de `ORDER BY` no banco; por isso o esquema não depende de collation e não usa `COLLATE "C"`.
+
+## Resultados persistidos e trilha de auditoria (incremento 7a)
+
+Decisões no [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), que complementa o [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md). Ainda sem endpoints: `VerifyAuditChain` e `ListAuditEvents` existem só como casos de uso, e as rotas ficam para o 7b. O motor de conciliação não foi tocado.
+
+```
+caso de uso do 7b/7c (uma UnitOfWork)
+  → reconciliation_results.add(resultado)     # aponta o vigente da chave, senão StaleReconciliationResultError
+  → AppendAuditEvent.apply(uow, NewAuditEvent)  # application/audit.py, sem commit
+      → audit_events.last_for_append()          # pg_advisory_xact_lock(AUDIT_CHAIN_LOCK_KEY), depois
+                                                #   lê o último evento (outro comando: vê o confirmado)
+      → IdGenerator.new_id(), Clock.now()       # portas injetadas (UUID4, instante em UTC)
+      → previous_hash = hash do último | 64 zeros
+      → hash = SHA-256(previous_hash + canonical_json(evento))
+      → audit_events.add(evento)
+  → commit                                      # libera o lock
+
+VerifyAuditChain.execute()  → list_all() em ordem de inserção → verify_audit_chain
+  → íntegra | primeiro evento inconsistente (event_id, posição, INVALID_GENESIS |
+                                             PREVIOUS_HASH_MISMATCH | HASH_MISMATCH)
+```
+
+- **Domínio** (Python puro, sem relógio nem hash):
+  - `domain/stored_result.py`: `StoredReconciliationResult`;
+  - `domain/audit.py`: `AuditEvent`, `AuditEventType`, `AuditEntityType`, `SYSTEM_AUTHOR` e `GENESIS_HASH`;
+  - erros `InvalidReconciliationResultError`, `StaleReconciliationResultError` e `InvalidAuditEventError`.
+  - O instante sem fuso é rejeitado, e o de outro offset vira o mesmo instante em UTC (RN-40).
+- **Aplicação** (`application/audit.py`):
+  - `canonical_json` e `audit_event_hash`, no formato da RN-33 emendada;
+  - `AppendAuditEvent`, `verify_audit_chain`, `VerifyAuditChain` e `ListAuditEvents`.
+- **Banco** (migração `0005`):
+  - `reconciliation_results`:
+    - histórico linear por chave: `UNIQUE (result_id)`, índice único parcial de um primeiro resultado por chave, FK composta para o anterior da mesma chave (sem cascata), `UNIQUE (previous_result_id)` e `previous_result_id <> result_id`;
+    - status e divergências por `CHECK`; as divergências ficam num texto na ordem fixa, unidas por `,`;
+    - identificadores com até 128 caracteres.
+  - `audit_events`:
+    - `CHECK`s de tipos, entidade e estados;
+    - motivo obrigatório nos tipos manuais; motivo e autor não vazios;
+    - hashes em hexadecimal minúsculo de 64 caracteres;
+    - `UNIQUE (event_id)`, `UNIQUE (hash)` e `UNIQUE (previous_hash)` (sem bifurcação).
+  - As duas tabelas têm o trigger de comando `<tabela>_append_only` (`forbid_append_only_change()`), que recusa `UPDATE`, `DELETE` e `TRUNCATE` (RN-32, RN-34).
+- **Infraestrutura:**
+  - `SqlAlchemyReconciliationResultRepository` e `SqlAlchemyAuditEventRepository`;
+  - mapeadores `stored_result_*` e `audit_event_*`, que revalidam no domínio na leitura;
+  - `SystemClock` e `Uuid4Generator` em `infrastructure/system.py`.
+- **Testes:**
+  - Os fakes `InMemoryReconciliationResultRepository` e `InMemoryAuditEventRepository` e os mesmos repositórios SQLAlchemy passam pelas baterias `ReconciliationResultContract` e `AuditEventContract` (`tests/contracts/unit_of_work_contract.py`).
+  - Os testes de concorrência real ficam em `tests/integration/test_audit_trail.py`.
+  - Os testes de adulteração desligam o trigger só dentro da transação do teste.
+  - A limpeza do banco (`truncate_all_tables`, em `tests/postgres_fixtures.py`) usa `SET LOCAL session_replication_role = replica`, que ignora o trigger, inclusive o de `TRUNCATE`, só naquela transação (verificado por teste).
 
 ## Importação de lote (RN-20, RN-21)
 

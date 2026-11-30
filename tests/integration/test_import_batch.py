@@ -19,10 +19,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from conciliacao.application.import_batch import ImportBatch, ImportBatchResult
 from conciliacao.application.ports import (
+    AuditEventRepository,
     BatchRepository,
     ContractRepository,
     IdempotencyKeyRepository,
     LedgerEntryRepository,
+    ReconciliationResultRepository,
     SettlementRepository,
     UnitOfWork,
 )
@@ -191,6 +193,14 @@ class _PausingUnitOfWork:
     @property
     def idempotency_keys(self) -> IdempotencyKeyRepository:
         return self._inner.idempotency_keys
+
+    @property
+    def reconciliation_results(self) -> ReconciliationResultRepository:
+        return self._inner.reconciliation_results
+
+    @property
+    def audit_events(self) -> AuditEventRepository:
+        return self._inner.audit_events
 
     def savepoint(self) -> AbstractContextManager[None]:
         return self._inner.savepoint()

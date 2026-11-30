@@ -23,3 +23,11 @@ não impede alteração direta no banco.
 ## Consequências
 - Positivas: adulteração de qualquer evento é detectável; diferencial de auditoria.
 - Negativas: inserções de auditoria são serializadas (aceitável no volume esperado); serialização canônica precisa de testes rigorosos.
+
+## Nota (incremento 7a, acréscimo — a decisão acima não muda)
+Implementada no incremento 7a; detalhes no [ADR-0014](0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md):
+- o lock usa a chave constante `AUDIT_CHAIN_LOCK_KEY = 0x415544495443484E` (`AUDITCHN`), tomada por `last_for_append` antes de ler o último evento;
+- o trigger, de comando, também recusa `TRUNCATE` e vale também para `reconciliation_results` (RN-32 emendada);
+- `UNIQUE (previous_hash)` impede bifurcação no banco mesmo sem o lock;
+- o formato do JSON canônico foi fixado na RN-33 emendada (instante em ISO 8601 UTC com microssegundos e `Z`, `null` explícito, todos os campos exceto o `hash`, não ASCII sem escape `\uXXXX`);
+- limite conhecido: sem âncora externa, a cadeia não detecta a remoção do último evento nem a reescrita de toda a cauda (ADR-0014, Consequências).

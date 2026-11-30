@@ -8,10 +8,12 @@ from typing import Self
 from sqlalchemy.orm import Session, sessionmaker
 
 from conciliacao.infrastructure.db.repositories import (
+    SqlAlchemyAuditEventRepository,
     SqlAlchemyBatchRepository,
     SqlAlchemyContractRepository,
     SqlAlchemyIdempotencyKeyRepository,
     SqlAlchemyLedgerEntryRepository,
+    SqlAlchemyReconciliationResultRepository,
     SqlAlchemySettlementRepository,
 )
 
@@ -26,6 +28,8 @@ class _Transaction:
         self.contracts = SqlAlchemyContractRepository(session)
         self.batches = SqlAlchemyBatchRepository(session)
         self.idempotency_keys = SqlAlchemyIdempotencyKeyRepository(session)
+        self.reconciliation_results = SqlAlchemyReconciliationResultRepository(session)
+        self.audit_events = SqlAlchemyAuditEventRepository(session)
 
     def close_repositories(self) -> None:
         """Make references to the repositories kept after the block fail fast."""
@@ -34,6 +38,8 @@ class _Transaction:
         self.contracts.close()
         self.batches.close()
         self.idempotency_keys.close()
+        self.reconciliation_results.close()
+        self.audit_events.close()
 
 
 class SqlAlchemyUnitOfWork:
@@ -79,6 +85,16 @@ class SqlAlchemyUnitOfWork:
     def idempotency_keys(self) -> SqlAlchemyIdempotencyKeyRepository:
         """``Idempotency-Key`` records of the current transaction (RN-22)."""
         return self._require_transaction().idempotency_keys
+
+    @property
+    def reconciliation_results(self) -> SqlAlchemyReconciliationResultRepository:
+        """Stored reconciliation results of the current transaction (RN-30)."""
+        return self._require_transaction().reconciliation_results
+
+    @property
+    def audit_events(self) -> SqlAlchemyAuditEventRepository:
+        """Audit trail of the current transaction (RN-31 to RN-33)."""
+        return self._require_transaction().audit_events
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:

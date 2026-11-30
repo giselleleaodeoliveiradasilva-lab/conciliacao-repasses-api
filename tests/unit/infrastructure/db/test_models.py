@@ -19,7 +19,15 @@ def test_rn20_rn21_rn41_metadata_declares_only_the_financial_tables() -> None:
     # Act
     names = set(Base.metadata.tables)
     # Assert
-    assert names == {"contracts", "ledger_entries", "settlements", "batches", "idempotency_keys"}
+    assert names == {
+        "contracts",
+        "ledger_entries",
+        "settlements",
+        "batches",
+        "idempotency_keys",
+        "reconciliation_results",  # RN-30, revision 0005
+        "audit_events",  # RN-31 to RN-33, revision 0005
+    }
 
 
 @pytest.mark.parametrize(

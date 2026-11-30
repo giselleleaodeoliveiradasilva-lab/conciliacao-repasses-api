@@ -90,6 +90,11 @@ uv run alembic upgrade head --sql    # apenas exibe o SQL, sem conectar
 
 As migrações não têm `downgrade`: reverter destruiria registros financeiros (RN-34).
 
+As tabelas `reconciliation_results` e `audit_events` são append-only (RN-32): um trigger recusa
+`UPDATE`, `DELETE` e `TRUNCATE`. A integridade da trilha de auditoria é verificada pelo caso de uso
+`VerifyAuditChain`, que recalcula o hash encadeado de todos os eventos (RN-33,
+[ADR-0014](docs/adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md)).
+
 ### Layout dos arquivos CSV de lote
 
 UTF-8 (BOM opcional), cabeçalho obrigatório, separador `,`, aspas RFC 4180, datas `AAAA-MM-DD`,
@@ -258,5 +263,5 @@ curl -i -X POST "http://127.0.0.1:8000/contracts" \
 - [x] 4. Persistência e migrações
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
-- [ ] 7. Auditoria com hash encadeado e estorno/ajuste
+- [ ] 7. Auditoria com hash encadeado e estorno/ajuste (7a — entregue: resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia, ainda sem endpoints; 7b e 7c pendentes)
 - [ ] 8. Docker, CI e exemplos de uso

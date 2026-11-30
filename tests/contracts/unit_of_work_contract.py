@@ -4,8 +4,10 @@ Subclass `UnitOfWorkContract` in a ``Test*`` class and provide a ``uow`` fixture
 fresh, empty `UnitOfWork`. The same object is entered several times: each ``with`` block is
 one transaction, and what one block commits must be visible to the next ones.
 
-Rules: RN-21 (uniqueness by business key: identical record is a no-op, different content
-raises `ConflictingRecordError`, nothing is overwritten, a batch is atomic), RN-16
+Rules: RN-30 (linear, append-only history of results per key), RN-31 to RN-33 (audit
+events: insertion and reading only, insertion order, lossless round trip), RN-21
+(uniqueness by business key: identical record is a no-op, different content raises
+`ConflictingRecordError`, nothing is overwritten, a batch is atomic), RN-16
 (deterministic read order: insertion order), RN-20 (one batch per content hash; a second
 batch with the same hash is not stored and the stored one is never overwritten) and RN-22
 (one idempotency key per route, claimed then completed in one transaction; savepoints that
@@ -13,27 +15,41 @@ undo only their own writes).
 """
 
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
+from uuid import UUID
 
 import pytest
 
 from conciliacao.application.ports import (
+    AuditEventRepository,
     BatchRepository,
     ContractRepository,
     IdempotencyKeyRepository,
     IdempotencyRecord,
     LedgerEntryRepository,
+    ReconciliationResultRepository,
     SettlementRepository,
     StoredResponse,
     UnitOfWork,
 )
+from conciliacao.domain.audit import GENESIS_HASH, AuditEvent, AuditEventType
 from conciliacao.domain.batch import Batch, BatchType
 from conciliacao.domain.entities import LedgerEntry, Settlement
-from conciliacao.domain.errors import ConflictingRecordError
+from conciliacao.domain.errors import ConflictingRecordError, StaleReconciliationResultError
+from conciliacao.domain.matching import MatchKey
 from conciliacao.domain.money import Money
-from tests.builders import brl, make_contract, make_ledger_entry, make_settlement
+from conciliacao.domain.reconciliation import DiscrepancyType, ReconciliationStatus
+from conciliacao.domain.stored_result import StoredReconciliationResult
+from tests.builders import (
+    brl,
+    make_audit_event,
+    make_contract,
+    make_ledger_entry,
+    make_settlement,
+    make_stored_result,
+)
 
 
 def _usd(amount: str) -> Money:
@@ -884,3 +900,414 @@ class IdempotencyContract:
             uow.commit()
         # Assert
         assert _stored_key(uow) is None
+
+
+# ---------------------------------------------------------------------- results (RN-30)
+
+_KEY_A = MatchKey("ACQUIRER_A", "TX-1")
+_FIRST_RESULT = make_stored_result(
+    result_id=UUID(int=1, version=4),
+    key=_KEY_A,
+    status=ReconciliationStatus.PENDENTE,
+    discrepancies=(),
+    previous_result_id=None,
+)
+_SECOND_RESULT = make_stored_result(
+    result_id=UUID(int=2, version=4),
+    key=_KEY_A,
+    status=ReconciliationStatus.DIVERGENTE,
+    discrepancies=(DiscrepancyType.VALOR, DiscrepancyType.PRAZO, DiscrepancyType.MOEDA),
+    reference_date=date(2026, 3, 21),
+    previous_result_id=_FIRST_RESULT.result_id,
+)
+_THIRD_RESULT = make_stored_result(
+    result_id=UUID(int=3, version=4),
+    key=_KEY_A,
+    status=ReconciliationStatus.CONCILIADO,
+    discrepancies=(),
+    previous_result_id=_SECOND_RESULT.result_id,
+)
+# Same transaction_id, another source: another key, with its own history.
+_OTHER_KEY_RESULT = make_stored_result(
+    result_id=UUID(int=4, version=4),
+    key=MatchKey("ACQUIRER_B", "TX-1"),
+    status=ReconciliationStatus.DUPLICADO,
+    discrepancies=(DiscrepancyType.DUPLICIDADE,),
+    previous_result_id=None,
+)
+
+
+def _commit_results(uow: UnitOfWork, *results: StoredReconciliationResult) -> None:
+    with uow:
+        for result in results:
+            uow.reconciliation_results.add(result)
+        uow.commit()
+
+
+def _stored_results(uow: UnitOfWork) -> tuple[StoredReconciliationResult, ...]:
+    with uow:
+        return uow.reconciliation_results.list_all()
+
+
+def _current_result(uow: UnitOfWork, key: MatchKey) -> StoredReconciliationResult | None:
+    with uow:
+        return uow.reconciliation_results.current(key)
+
+
+def _add_result_via(uow: UnitOfWork) -> None:
+    uow.reconciliation_results.add(_FIRST_RESULT)
+
+
+def _current_result_via(uow: UnitOfWork) -> None:
+    uow.reconciliation_results.current(_KEY_A)
+
+
+def _list_results_via(uow: UnitOfWork) -> None:
+    uow.reconciliation_results.list_all()
+
+
+def _results_of(uow: UnitOfWork) -> ReconciliationResultRepository:
+    return uow.reconciliation_results
+
+
+def _add_result_in(repository: object) -> None:
+    cast(ReconciliationResultRepository, repository).add(_FIRST_RESULT)
+
+
+def _current_result_in(repository: object) -> None:
+    cast(ReconciliationResultRepository, repository).current(_KEY_A)
+
+
+def _add_result_in_a_savepoint_then_abort(uow: UnitOfWork) -> None:
+    with uow.savepoint():
+        uow.reconciliation_results.add(_SECOND_RESULT)
+        raise _AbortError
+
+
+class ReconciliationResultContract:
+    """RN-30 behavior of `UnitOfWork.reconciliation_results`: linear, append-only history.
+
+    Mixed into the same ``Test*`` classes as `UnitOfWorkContract`, with the same ``uow``
+    fixture.
+    """
+
+    def test_rn30_first_result_of_a_key_is_stored_and_current(self, uow: UnitOfWork) -> None:
+        # Act
+        _commit_results(uow, _FIRST_RESULT)
+        # Assert
+        assert _stored_results(uow) == (_FIRST_RESULT,)
+        assert _current_result(uow, _KEY_A) == _FIRST_RESULT
+
+    def test_rn30_new_result_becomes_current_and_the_previous_is_preserved(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Arrange
+        _commit_results(uow, _FIRST_RESULT)
+        # Act
+        _commit_results(uow, _SECOND_RESULT)
+        _commit_results(uow, _THIRD_RESULT)
+        # Assert: every row is kept unchanged; the most recent one is current
+        assert _stored_results(uow) == (_FIRST_RESULT, _SECOND_RESULT, _THIRD_RESULT)
+        assert _current_result(uow, _KEY_A) == _THIRD_RESULT
+
+    def test_rn30_history_written_in_one_transaction_is_kept_in_order(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Act
+        _commit_results(uow, _FIRST_RESULT, _SECOND_RESULT)
+        # Assert
+        assert _stored_results(uow) == (_FIRST_RESULT, _SECOND_RESULT)
+        assert _current_result(uow, _KEY_A) == _SECOND_RESULT
+
+    def test_rn30_each_key_has_its_own_current_result(self, uow: UnitOfWork) -> None:
+        # Act
+        _commit_results(uow, _FIRST_RESULT, _OTHER_KEY_RESULT, _SECOND_RESULT)
+        # Assert
+        assert _current_result(uow, _KEY_A) == _SECOND_RESULT
+        assert _current_result(uow, _OTHER_KEY_RESULT.key) == _OTHER_KEY_RESULT
+        assert _stored_results(uow) == (_FIRST_RESULT, _OTHER_KEY_RESULT, _SECOND_RESULT)
+
+    def test_rn30_key_without_results_has_no_current_result(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_results(uow, _OTHER_KEY_RESULT)
+        # Act / Assert
+        assert _current_result(uow, _KEY_A) is None
+        assert _current_result(uow, MatchKey("ACQUIRER_B", "TX-2")) is None
+
+    @pytest.mark.parametrize(
+        "stale",
+        [
+            pytest.param(
+                make_stored_result(result_id=UUID(int=9, version=4), key=_KEY_A),
+                id="first-again",
+            ),
+            pytest.param(
+                make_stored_result(
+                    result_id=UUID(int=9, version=4),
+                    key=_KEY_A,
+                    previous_result_id=_FIRST_RESULT.result_id,
+                ),
+                id="older-than-current",
+            ),
+            pytest.param(
+                make_stored_result(
+                    result_id=UUID(int=9, version=4),
+                    key=_KEY_A,
+                    previous_result_id=UUID(int=77, version=4),
+                ),
+                id="unknown-previous",
+            ),
+            pytest.param(
+                make_stored_result(
+                    result_id=UUID(int=9, version=4),
+                    key=_KEY_A,
+                    previous_result_id=_OTHER_KEY_RESULT.result_id,
+                ),
+                id="previous-of-another-key",
+            ),
+        ],
+    )
+    def test_rn30_result_not_pointing_to_the_current_one_is_rejected(
+        self, uow: UnitOfWork, stale: StoredReconciliationResult
+    ) -> None:
+        # Arrange
+        _commit_results(uow, _FIRST_RESULT, _SECOND_RESULT, _OTHER_KEY_RESULT)
+        # Act / Assert
+        with pytest.raises(StaleReconciliationResultError, match="ACQUIRER_A"):
+            _commit_results(uow, stale)
+        assert _stored_results(uow) == (_FIRST_RESULT, _SECOND_RESULT, _OTHER_KEY_RESULT)
+        assert _current_result(uow, _KEY_A) == _SECOND_RESULT
+
+    def test_rn30_first_result_pointing_to_a_previous_one_is_rejected(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Act / Assert: the key has no result yet, so there is nothing to point to
+        with pytest.raises(StaleReconciliationResultError):
+            _commit_results(uow, _SECOND_RESULT)
+        assert _stored_results(uow) == ()
+
+    def test_rn30_results_without_commit_are_discarded(self, uow: UnitOfWork) -> None:
+        # Arrange
+        with uow:
+            uow.reconciliation_results.add(_FIRST_RESULT)
+            assert uow.reconciliation_results.current(_KEY_A) == _FIRST_RESULT
+        # Act / Assert
+        assert _stored_results(uow) == ()
+
+    def test_rn30_savepoint_error_undoes_its_results(self, uow: UnitOfWork) -> None:
+        # Act
+        with uow:
+            uow.reconciliation_results.add(_FIRST_RESULT)
+            with pytest.raises(_AbortError):
+                _add_result_in_a_savepoint_then_abort(uow)
+            assert uow.reconciliation_results.current(_KEY_A) == _FIRST_RESULT
+            uow.commit()
+        # Assert
+        assert _stored_results(uow) == (_FIRST_RESULT,)
+
+    @pytest.mark.parametrize(
+        "operation",
+        [
+            pytest.param(_add_result_via, id="add"),
+            pytest.param(_current_result_via, id="current"),
+            pytest.param(_list_results_via, id="list-all"),
+        ],
+    )
+    def test_rn30_results_are_unusable_outside_the_block(
+        self, uow: UnitOfWork, operation: Callable[[UnitOfWork], object]
+    ) -> None:
+        # Arrange
+        with uow:
+            pass
+        # Act / Assert
+        with pytest.raises(RuntimeError, match="outside its with block"):
+            operation(uow)
+
+    @pytest.mark.parametrize(
+        "use",
+        [pytest.param(_add_result_in, id="add"), pytest.param(_current_result_in, id="current")],
+    )
+    def test_rn30_results_repository_kept_after_leaving_is_unusable(
+        self, uow: UnitOfWork, use: Callable[[object], object]
+    ) -> None:
+        # Arrange
+        with uow:
+            repository = _results_of(uow)
+        # Act / Assert
+        with pytest.raises(RuntimeError, match="outside its with block"):
+            use(repository)
+
+
+# ---------------------------------------------------------------------- audit (RN-31 to RN-33)
+
+_FIRST_EVENT = make_audit_event(
+    event_id=UUID(int=11, version=4),
+    previous_state=None,
+    new_state=ReconciliationStatus.PENDENTE,
+    occurred_at=datetime(2026, 11, 30, 12, 34, 56, 123456, tzinfo=UTC),
+    previous_hash=GENESIS_HASH,
+    hash="1f" * 32,
+)
+_SECOND_EVENT = make_audit_event(
+    event_id=UUID(int=12, version=4),
+    event_type=AuditEventType.ESTORNO,
+    previous_state=ReconciliationStatus.CONCILIADO,
+    new_state=ReconciliationStatus.PENDENTE,
+    reason='estorno: cobrança "indevida" — ação manual\n2ª linha \U0001f642',
+    author="analista.financeiro",
+    occurred_at=datetime(2026, 12, 1, 0, 0, 0, 1, tzinfo=UTC),
+    correlation_id=UUID(int=55, version=4),
+    previous_hash="1f" * 32,
+    hash="2e" * 32,
+)
+
+
+def _commit_events(uow: UnitOfWork, *events: AuditEvent) -> None:
+    with uow:
+        for event in events:
+            uow.audit_events.last_for_append()
+            uow.audit_events.add(event)
+        uow.commit()
+
+
+def _stored_events(uow: UnitOfWork) -> tuple[AuditEvent, ...]:
+    with uow:
+        return uow.audit_events.list_all()
+
+
+def _add_event_via(uow: UnitOfWork) -> None:
+    uow.audit_events.add(_FIRST_EVENT)
+
+
+def _last_event_via(uow: UnitOfWork) -> None:
+    uow.audit_events.last_for_append()
+
+
+def _list_events_via(uow: UnitOfWork) -> None:
+    uow.audit_events.list_all()
+
+
+def _events_of(uow: UnitOfWork) -> AuditEventRepository:
+    return uow.audit_events
+
+
+def _add_event_in(repository: object) -> None:
+    cast(AuditEventRepository, repository).add(_FIRST_EVENT)
+
+
+def _last_event_in(repository: object) -> None:
+    cast(AuditEventRepository, repository).last_for_append()
+
+
+def _add_event_in_a_savepoint_then_abort(uow: UnitOfWork) -> None:
+    with uow.savepoint():
+        uow.audit_events.add(_SECOND_EVENT)
+        raise _AbortError
+
+
+def _public_data_methods(repository: object) -> set[str]:
+    """Public methods of an implementation; `close` is the unit of work's lifecycle hook."""
+    return {
+        name
+        for name in dir(repository)
+        if not name.startswith("_") and callable(getattr(repository, name))
+    } - {"close"}
+
+
+class AuditEventContract:
+    """RN-31 to RN-33 behavior of `UnitOfWork.audit_events`: insertion and reading only.
+
+    Mixed into the same ``Test*`` classes as `UnitOfWorkContract`, with the same ``uow``
+    fixture.
+    """
+
+    def test_rn33_empty_trail_has_no_last_event(self, uow: UnitOfWork) -> None:
+        # Act / Assert
+        with uow:
+            assert uow.audit_events.last_for_append() is None
+            assert uow.audit_events.list_all() == ()
+
+    def test_rn31_events_are_stored_unchanged_in_insertion_order(self, uow: UnitOfWork) -> None:
+        # Act
+        _commit_events(uow, _FIRST_EVENT, _SECOND_EVENT)
+        # Assert: every field round-trips (UTC microseconds, nulls, Unicode reason)
+        assert _stored_events(uow) == (_FIRST_EVENT, _SECOND_EVENT)
+
+    def test_rn33_last_event_is_the_most_recently_inserted(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_events(uow, _FIRST_EVENT)
+        # Act / Assert
+        with uow:
+            assert uow.audit_events.last_for_append() == _FIRST_EVENT
+            uow.audit_events.add(_SECOND_EVENT)
+            assert uow.audit_events.last_for_append() == _SECOND_EVENT
+
+    def test_rn31_events_without_commit_are_discarded(self, uow: UnitOfWork) -> None:
+        # Arrange
+        with uow:
+            uow.audit_events.last_for_append()
+            uow.audit_events.add(_FIRST_EVENT)
+        # Act / Assert
+        assert _stored_events(uow) == ()
+
+    def test_rn31_savepoint_error_undoes_its_events(self, uow: UnitOfWork) -> None:
+        # Act
+        with uow:
+            uow.audit_events.add(_FIRST_EVENT)
+            with pytest.raises(_AbortError):
+                _add_event_in_a_savepoint_then_abort(uow)
+            assert uow.audit_events.last_for_append() == _FIRST_EVENT
+            uow.commit()
+        # Assert
+        assert _stored_events(uow) == (_FIRST_EVENT,)
+
+    @pytest.mark.parametrize(
+        "operation",
+        [
+            pytest.param(_add_event_via, id="add"),
+            pytest.param(_last_event_via, id="last-for-append"),
+            pytest.param(_list_events_via, id="list-all"),
+        ],
+    )
+    def test_rn32_events_are_unusable_outside_the_block(
+        self, uow: UnitOfWork, operation: Callable[[UnitOfWork], object]
+    ) -> None:
+        # Arrange
+        with uow:
+            pass
+        # Act / Assert
+        with pytest.raises(RuntimeError, match="outside its with block"):
+            operation(uow)
+
+    @pytest.mark.parametrize(
+        "use",
+        [pytest.param(_add_event_in, id="add"), pytest.param(_last_event_in, id="last")],
+    )
+    def test_rn32_events_repository_kept_after_leaving_is_unusable(
+        self, uow: UnitOfWork, use: Callable[[object], object]
+    ) -> None:
+        # Arrange
+        with uow:
+            repository = _events_of(uow)
+        # Act / Assert
+        with pytest.raises(RuntimeError, match="outside its with block"):
+            use(repository)
+
+    @pytest.mark.parametrize(
+        ("repository_of", "methods"),
+        [
+            pytest.param(_events_of, {"add", "last_for_append", "list_all"}, id="events"),
+            pytest.param(_results_of, {"add", "current", "list_all"}, id="results"),
+        ],
+    )
+    def test_rn32_append_only_implementations_expose_only_insert_and_read(
+        self,
+        uow: UnitOfWork,
+        repository_of: Callable[[UnitOfWork], object],
+        methods: set[str],
+    ) -> None:
+        # Act
+        with uow:
+            public = _public_data_methods(repository_of(uow))
+        # Assert
+        assert public == methods

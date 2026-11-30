@@ -3,7 +3,7 @@
 Renders the DDL of the hand-written migration and checks the named constraints, plus the
 `env.py` behavior (URL from `DATABASE_URL`) and the refused downgrade.
 
-Rules: RN-02, RN-04, RN-05, RN-17, RN-20, RN-21, RN-34, RN-41.
+Rules: RN-02, RN-04, RN-05, RN-17, RN-20 to RN-22, RN-30 to RN-34, RN-41.
 """
 
 from io import StringIO
@@ -212,3 +212,79 @@ def test_rn22_downgrade_of_0004_is_refused(monkeypatch: pytest.MonkeyPatch) -> N
     # Act / Assert
     with pytest.raises(RuntimeError, match="Downgrade of revision 0004 is not supported"):
         command.downgrade(_config(StringIO()), "0004:0003", sql=True)
+
+
+# ---------------------------------------------------------------- 0005 (RN-30 to RN-34)
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "CREATE TABLE reconciliation_results (",
+        "result_id UUID NOT NULL",
+        "status VARCHAR NOT NULL",
+        "discrepancies VARCHAR NOT NULL",
+        "reference_date DATE NOT NULL",
+        "previous_result_id UUID,",
+        "CONSTRAINT pk_reconciliation_results PRIMARY KEY (id)",
+        "CONSTRAINT uq_reconciliation_results_result_id UNIQUE (result_id)",
+        "CONSTRAINT uq_reconciliation_results_previous_result_id UNIQUE (previous_result_id)",
+        "CONSTRAINT uq_reconciliation_results_source_transaction_id_result_id "
+        "UNIQUE (source, transaction_id, result_id)",
+        "CONSTRAINT fk_reconciliation_results_previous_result "
+        "FOREIGN KEY(source, transaction_id, previous_result_id) "
+        "REFERENCES reconciliation_results (source, transaction_id, result_id)",
+        "CREATE UNIQUE INDEX uq_reconciliation_results_first_result_per_key "
+        "ON reconciliation_results (source, transaction_id) WHERE previous_result_id IS NULL",
+        "CREATE TABLE audit_events (",
+        "event_id UUID NOT NULL",
+        "previous_state VARCHAR,",
+        "reason VARCHAR,",
+        "occurred_at TIMESTAMP WITH TIME ZONE NOT NULL",
+        "correlation_id UUID NOT NULL",
+        "previous_hash VARCHAR(64) NOT NULL",
+        "hash VARCHAR(64) NOT NULL",
+        "CONSTRAINT pk_audit_events PRIMARY KEY (id)",
+        "CONSTRAINT uq_audit_events_event_id UNIQUE (event_id)",
+        "CONSTRAINT uq_audit_events_hash UNIQUE (hash)",
+        "CONSTRAINT uq_audit_events_previous_hash UNIQUE (previous_hash)",
+        # RN-32: one statement-level trigger per table refuses UPDATE, DELETE and TRUNCATE
+        "CREATE FUNCTION forbid_append_only_change() RETURNS trigger",
+        "CREATE TRIGGER reconciliation_results_append_only "
+        "BEFORE UPDATE OR DELETE OR TRUNCATE ON reconciliation_results "
+        "FOR EACH STATEMENT EXECUTE FUNCTION forbid_append_only_change()",
+        "CREATE TRIGGER audit_events_append_only "
+        "BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_events "
+        "FOR EACH STATEMENT EXECUTE FUNCTION forbid_append_only_change()",
+    ],
+)
+def test_rn30_rn32_rn33_upgrade_creates_results_and_audit_tables(
+    upgrade_sql: str, fragment: str
+) -> None:
+    # Assert
+    assert fragment in upgrade_sql
+
+
+@pytest.mark.parametrize(("table", "count"), [("reconciliation_results", 5), ("audit_events", 9)])
+def test_rn30_rn31_rn33_model_checks_of_0005_match_the_migration(
+    upgrade_sql: str, table: str, count: int
+) -> None:
+    # Arrange
+    expected = {
+        f"CONSTRAINT {constraint.name} CHECK ({constraint.sqltext})"
+        for constraint in Base.metadata.tables[table].constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    # Act
+    missing = {fragment for fragment in expected if fragment not in upgrade_sql}
+    # Assert
+    assert len(expected) == count
+    assert missing == set()
+
+
+def test_rn32_rn34_downgrade_of_0005_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setenv("DATABASE_URL", _DUMMY_URL)
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="Downgrade of revision 0005 is not supported"):
+        command.downgrade(_config(StringIO()), "0005:0004", sql=True)

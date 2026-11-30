@@ -96,6 +96,32 @@ class IdempotencyKeyReusedError(DomainError):
         super().__init__("the idempotency key was already used with a different request")
 
 
+class InvalidReconciliationResultError(DomainError):
+    """A stored reconciliation result has an invalid field (RN-12, RN-30, RN-40).
+
+    E.g. discrepancies out of the fixed `DiscrepancyType` order or repeated, a blank key part,
+    an identifier that is not a `UUID` or a result pointing to itself as its previous one.
+    """
+
+
+class StaleReconciliationResultError(DomainError):
+    """A new result does not point to the current result of its key (RN-30).
+
+    The history of a key is linear: the first result has no previous one and every new
+    result points to the current (most recent) one, which is never changed. Raised when the
+    previous result given is missing, older than the current one, of another key, or absent
+    while the key already has a result. Nothing is stored.
+    """
+
+
+class InvalidAuditEventError(DomainError):
+    """An audit event has an invalid field (RN-31, RN-33, RN-40).
+
+    E.g. a manual event (adjustment, resolution, reversal) without a reason, a blank author,
+    a naive instant, or a hash that is not 64 lowercase hexadecimal characters.
+    """
+
+
 class InvalidBatchError(DomainError):
     """A batch is invalid (RN-20).
 

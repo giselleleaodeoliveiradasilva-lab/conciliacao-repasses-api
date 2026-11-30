@@ -1,4 +1,6 @@
-"""Ports of the application layer: repositories and unit of work (ADR-0001, ADR-0007).
+"""Ports of the application layer: repositories, unit of work, clock and identifiers.
+
+ADR-0001, ADR-0007.
 
 Defined as `typing.Protocol`, so implementations (SQLAlchemy in the infrastructure, in-memory
 fakes in tests) satisfy them structurally. Only domain types and the plain records of this
@@ -7,12 +9,37 @@ module cross these ports: ORM models never leave the infrastructure.
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from types import TracebackType
 from typing import Protocol, Self
+from uuid import UUID
 
+from conciliacao.domain.audit import AuditEvent
 from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
+from conciliacao.domain.matching import MatchKey
+from conciliacao.domain.stored_result import StoredReconciliationResult
+
+
+class Clock(Protocol):
+    """Source of the current instant, injected (RN-16, RN-40).
+
+    Neither the domain nor the use cases read the system clock: tests use a deterministic
+    fake and production uses the infrastructure implementation.
+    """
+
+    def now(self) -> datetime:
+        """Return the current instant, timezone-aware, in UTC (RN-40)."""
+        ...
+
+
+class IdGenerator(Protocol):
+    """Source of new identifiers for events and results, injected (RN-16)."""
+
+    def new_id(self) -> UUID:
+        """Return a new random identifier (UUID4)."""
+        ...
 
 
 class LedgerEntryRepository(Protocol):
@@ -154,6 +181,70 @@ class IdempotencyKeyRepository(Protocol):
         ...
 
 
+class ReconciliationResultRepository(Protocol):
+    """Stored reconciliation results: append-only, one linear history per key (RN-30, RN-32).
+
+    Only insertion and reading: a stored result is never changed nor removed (RN-34).
+    """
+
+    def add(self, result: StoredReconciliationResult) -> None:
+        """Store `result` as the new current result of its key (RN-30).
+
+        `result.previous_result_id` must be the id of the current result of the key, or
+        ``None`` when the key has no result yet. The previous result is kept unchanged.
+
+        Under concurrency, two transactions may both see the same current result; the
+        database implementation then fails the second one with an integrity error of the
+        driver (the history never forks). Translating it into
+        `StaleReconciliationResultError` is left to increment 7b (ADR-0014).
+
+        Raises:
+            StaleReconciliationResultError: The previous result given is not the current
+                result of the key; nothing is stored.
+        """
+        ...
+
+    def current(self, key: MatchKey) -> StoredReconciliationResult | None:
+        """Return the current (most recent) result of `key`, or ``None`` if it has none."""
+        ...
+
+    def list_all(self) -> tuple[StoredReconciliationResult, ...]:
+        """Return every stored result, in insertion order (deterministic, RN-16)."""
+        ...
+
+
+class AuditEventRepository(Protocol):
+    """The audit trail: a single global chain, append-only (RN-31 to RN-33).
+
+    Only insertion and reading: an event is never changed nor removed (RN-32, RN-34).
+    """
+
+    def last_for_append(self) -> AuditEvent | None:
+        """Serialize appends to the chain and return its last event (RN-33).
+
+        From this call until the end of the transaction, any other transaction calling it
+        waits; so the event returned stays the last one until this transaction appends its
+        own events and ends. Call it before computing the hash of a new event.
+
+        Returns:
+            The most recently inserted event, or ``None`` if the chain is empty.
+        """
+        ...
+
+    def add(self, event: AuditEvent) -> None:
+        """Append `event`, already chained and hashed by the application (RN-33).
+
+        The repository does not check that `event.previous_hash` is the hash of the last
+        event: only `AppendAuditEvent` may call it, after `last_for_append`. A wrong link is
+        stored as given and reported later by `VerifyAuditChain`.
+        """
+        ...
+
+    def list_all(self) -> tuple[AuditEvent, ...]:
+        """Return every event in insertion order, which is the chain order (RN-33)."""
+        ...
+
+
 class UnitOfWork(Protocol):
     """One transaction over the repositories (skill `padrao-api-persistencia` §2).
 
@@ -187,6 +278,16 @@ class UnitOfWork(Protocol):
     @property
     def idempotency_keys(self) -> IdempotencyKeyRepository:
         """``Idempotency-Key`` records of the current transaction (RN-22)."""
+        ...
+
+    @property
+    def reconciliation_results(self) -> ReconciliationResultRepository:
+        """Stored reconciliation results of the current transaction (RN-30)."""
+        ...
+
+    @property
+    def audit_events(self) -> AuditEventRepository:
+        """Audit trail of the current transaction (RN-31 to RN-33)."""
         ...
 
     def savepoint(self) -> AbstractContextManager[None]:

@@ -27,23 +27,36 @@ DO NOTHING RETURNING``: a concurrent request with the same key waits for the fir
 transaction, then gets "not claimed" (it committed) or claims the key (it rolled back). The
 response is stored with an ``UPDATE`` restricted to the pending row of the key.
 
+Reconciliation results and audit events (RN-30 to RN-34) are append-only: their
+repositories only insert and read, and a database trigger refuses ``UPDATE``, ``DELETE`` and
+``TRUNCATE``. A new result is accepted only if it points to the current result of its key;
+under concurrency the constraints of the table (unique previous result, one first result per
+key) make the slower transaction fail instead of forking the history. Audit appends are
+serialized by ``pg_advisory_xact_lock(AUDIT_CHAIN_LOCK_KEY)``, taken by `last_for_append`
+and held until the transaction ends (RN-33).
+
 Reads are ordered by the surrogate primary key (insertion order): deterministic and free of
 text collation (ADR-0008 item 1). The reconciliation engine sorts by key anyway (RN-16).
 """
 
 from collections.abc import Callable
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.inspection import inspect
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from conciliacao.application.ports import IdempotencyRecord, StoredResponse
+from conciliacao.domain.audit import AuditEvent
 from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
-from conciliacao.domain.errors import ConflictingRecordError
+from conciliacao.domain.errors import ConflictingRecordError, StaleReconciliationResultError
+from conciliacao.domain.matching import MatchKey
+from conciliacao.domain.stored_result import StoredReconciliationResult
 from conciliacao.infrastructure.db.mappers import (
+    audit_event_from_model,
+    audit_event_to_model,
     batch_from_model,
     batch_to_model,
     contract_from_model,
@@ -52,15 +65,27 @@ from conciliacao.infrastructure.db.mappers import (
     ledger_entry_to_model,
     settlement_from_model,
     settlement_to_model,
+    stored_result_from_model,
+    stored_result_to_model,
 )
 from conciliacao.infrastructure.db.models import (
+    AuditEventModel,
     Base,
     BatchModel,
     ContractModel,
     IdempotencyKeyModel,
     LedgerEntryModel,
+    ReconciliationResultModel,
     SettlementModel,
 )
+
+AUDIT_CHAIN_LOCK_KEY = 0x415544495443484E
+"""Key of the transaction-level advisory lock that serializes the audit chain (RN-33).
+
+The 8 bytes of the ASCII text ``AUDITCHN`` read as a signed 64-bit integer
+(4707744067222718542). Constant and unique in the application: no other code may take an
+advisory lock with this key.
+"""
 
 type _BusinessKey = tuple[InstrumentedAttribute[str], InstrumentedAttribute[str]]
 
@@ -286,3 +311,76 @@ class SqlAlchemyIdempotencyKeyRepository(_SessionRepository):
             raise RuntimeError(f"no pending idempotency key of {route} to complete")
         # A row loaded earlier by `find` must not shadow the new values.
         self._session.expire_all()
+
+
+class SqlAlchemyReconciliationResultRepository(_SessionRepository):
+    """`ReconciliationResultRepository` on ``reconciliation_results``: insert and read only."""
+
+    def add(self, result: StoredReconciliationResult) -> None:
+        """Store `result` as the new current result of its key (RN-30).
+
+        The current result is read first: `result` must point to it (or to nothing when the
+        key has no result). Two concurrent transactions pointing to the same current result
+        cannot both commit: the second one fails on ``UNIQUE (previous_result_id)`` or on the
+        unique first result per key, as a database error (the history never forks).
+
+        Raises:
+            StaleReconciliationResultError: `result` does not point to the current result of
+                its key; nothing is written.
+        """
+        current = self.current(result.key)
+        expected = None if current is None else current.result_id
+        if result.previous_result_id != expected:
+            key = (result.key.source, result.key.transaction_id)
+            raise StaleReconciliationResultError(
+                f"result of {key!r} must point to the current result of its key"
+            )
+        self._session.add(stored_result_to_model(result))
+        self._session.flush()
+
+    def current(self, key: MatchKey) -> StoredReconciliationResult | None:
+        """Return the most recent result of `key` (highest surrogate key), or ``None``."""
+        model = self._session.scalars(
+            select(ReconciliationResultModel)
+            .where(
+                ReconciliationResultModel.source == key.source,
+                ReconciliationResultModel.transaction_id == key.transaction_id,
+            )
+            .order_by(ReconciliationResultModel.id.desc())
+            .limit(1)
+        ).one_or_none()
+        return None if model is None else stored_result_from_model(model)
+
+    def list_all(self) -> tuple[StoredReconciliationResult, ...]:
+        """Return every stored result in insertion order."""
+        models = self._session.scalars(
+            select(ReconciliationResultModel).order_by(ReconciliationResultModel.id)
+        )
+        return tuple(stored_result_from_model(model) for model in models)
+
+
+class SqlAlchemyAuditEventRepository(_SessionRepository):
+    """`AuditEventRepository` on ``audit_events``: the single chain, insert and read only."""
+
+    def last_for_append(self) -> AuditEvent | None:
+        """Take the chain lock until the transaction ends, then read the last event (RN-33).
+
+        ``pg_advisory_xact_lock`` makes any other transaction calling this wait. The last
+        event is read by a separate statement, after the lock is granted: under
+        ``READ COMMITTED`` it sees what the previous holder committed.
+        """
+        self._session.execute(select(func.pg_advisory_xact_lock(AUDIT_CHAIN_LOCK_KEY)))
+        model = self._session.scalars(
+            select(AuditEventModel).order_by(AuditEventModel.id.desc()).limit(1)
+        ).one_or_none()
+        return None if model is None else audit_event_from_model(model)
+
+    def add(self, event: AuditEvent) -> None:
+        """Append `event`; flushed at once so database errors surface here."""
+        self._session.add(audit_event_to_model(event))
+        self._session.flush()
+
+    def list_all(self) -> tuple[AuditEvent, ...]:
+        """Return every event in insertion order, the chain order (RN-33)."""
+        models = self._session.scalars(select(AuditEventModel).order_by(AuditEventModel.id))
+        return tuple(audit_event_from_model(model) for model in models)
