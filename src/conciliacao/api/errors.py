@@ -8,16 +8,19 @@ status says it all), ``title`` (the HTTP status phrase), ``status``, ``detail`` 
 | Error | HTTP |
 |---|---|
 | `BatchValidationError` (with the ``errors`` extension) | 422 |
-| `InvalidBatchError`, invalid query parameters | 422 |
+| `InvalidBatchError`, invalid query parameters or JSON body | 422 |
+| `InvalidContractError`, `InvalidFeeRateError` | 422 |
+| `CurrencyMismatchError`, `InvalidCurrencyError` | 422 |
 | `ConflictingRecordError` | 409 |
 | `PayloadTooLargeError` | 413 |
 | `UnsupportedMediaTypeError` | 415 |
 | other HTTP errors of the framework (unknown route, method) | their status |
 | anything else | 500, from `conciliacao.api.correlation` |
 
-Details are fixed texts or issue messages, which never echo the batch content: the messages
-of `ConflictingRecordError` and `InvalidBatchError` may quote record keys or values, so they
-are neither returned nor logged.
+Details are fixed texts or issue messages, which never echo the batch content nor the values
+of a JSON body (names of keys and query parameters are shown cut and escaped): the messages
+of `ConflictingRecordError`, `InvalidBatchError` and of the contract errors may quote record
+keys or values, so they are neither returned nor logged.
 """
 
 from collections.abc import Callable
@@ -37,7 +40,11 @@ from conciliacao.api.schemas import BatchValidationProblemDetails, ProblemDetail
 from conciliacao.domain.errors import (
     BatchValidationError,
     ConflictingRecordError,
+    CurrencyMismatchError,
     InvalidBatchError,
+    InvalidContractError,
+    InvalidCurrencyError,
+    InvalidFeeRateError,
 )
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -127,6 +134,25 @@ def _conflicting_record(request: Request, error: Exception) -> Response:
     return _rejected(request, 409, error, detail)
 
 
+def _invalid_contract(request: Request, error: Exception) -> Response:
+    return _rejected(request, 422, error, "the contract is invalid; nothing was stored")
+
+
+def _invalid_fee_rate(request: Request, error: Exception) -> Response:
+    detail = "the fee rate of the contract is invalid; nothing was stored"
+    return _rejected(request, 422, error, detail)
+
+
+def _currency_mismatch(request: Request, error: Exception) -> Response:
+    detail = "the amounts of the contract are not in its currency; nothing was stored"
+    return _rejected(request, 422, error, detail)
+
+
+def _invalid_currency(request: Request, error: Exception) -> Response:
+    detail = "the currency must be an ISO 4217 code (3 uppercase letters); nothing was stored"
+    return _rejected(request, 422, error, detail)
+
+
 def _payload_too_large(request: Request, error: Exception) -> Response:
     return _rejected(request, 413, error, str(error))
 
@@ -135,11 +161,44 @@ def _unsupported_media_type(request: Request, error: Exception) -> Response:
     return _rejected(request, 415, error, str(error))
 
 
+MAX_SHOWN_NAME_LENGTH = 64
+"""Characters of a key or parameter name shown in a 422 ``detail``; longer names are cut."""
+
+
+def _escaped(char: str) -> str:
+    code = ord(char)
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
+
+
+_BACKSLASH = chr(92)
+
+
+def _shown_char(char: str) -> str:
+    return char if char.isprintable() else _escaped(char)
+
+
+def _shown_name(part: object) -> str:
+    """A part of an error location as shown in ``detail`` (RN-42).
+
+    Names of keys and query parameters come from the client: they are cut to
+    `MAX_SHOWN_NAME_LENGTH` characters (marked with ``…``) and then every non-printable
+    character (controls such as NUL, line breaks, format characters) is escaped as
+    ``\\uXXXX`` (``\\UXXXXXXXX`` above U+FFFF), so a name cannot grow the response
+    nor forge lines in what shows it. A literal backslash is doubled, so it is never mistaken
+    for one of these escapes.
+    """
+    text = str(part)
+    if len(text) > MAX_SHOWN_NAME_LENGTH:
+        text = text[:MAX_SHOWN_NAME_LENGTH] + "…"
+    return "".join(_BACKSLASH * 2 if char == _BACKSLASH else _shown_char(char) for char in text)
+
+
 def _request_validation(request: Request, exception: Exception) -> Response:
     error = cast(RequestValidationError, exception)  # registered for this type only
     # Location and message only: Pydantic's ``input`` (the value sent) is left out.
     problems = "; ".join(
-        f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}" for item in error.errors()
+        f"{'.'.join(_shown_name(part) for part in item['loc'])}: {item['msg']}"
+        for item in error.errors()
     )
     return _rejected(request, 422, error, f"invalid request: {problems}")
 
@@ -156,6 +215,11 @@ _HANDLERS: dict[type[Exception], Callable[[Request, Exception], Response]] = {
     BatchValidationError: _batch_validation,
     InvalidBatchError: _invalid_batch,
     ConflictingRecordError: _conflicting_record,
+    # The more specific InvalidFeeRateError is listed too: Starlette picks by the MRO.
+    InvalidContractError: _invalid_contract,
+    InvalidFeeRateError: _invalid_fee_rate,
+    CurrencyMismatchError: _currency_mismatch,
+    InvalidCurrencyError: _invalid_currency,
     PayloadTooLargeError: _payload_too_large,
     UnsupportedMediaTypeError: _unsupported_media_type,
     RequestValidationError: _request_validation,

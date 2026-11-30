@@ -41,6 +41,12 @@ from typing import cast
 from conciliacao.domain.batch import BatchType, ParsedBatch, batch_content_hash, normalize_rows
 from conciliacao.domain.entities import MAX_IDENTIFIER_LENGTH, LedgerEntry, Settlement
 from conciliacao.domain.errors import BatchValidationError, BatchValidationIssue, DomainError
+from conciliacao.domain.input_formats import (
+    InvalidInputFormatError,
+    parse_amount,
+    parse_iso_date,
+    source_problems,
+)
 from conciliacao.domain.money import Money
 
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
@@ -60,7 +66,7 @@ the limit never changes how an accepted file is split, nor its hash (ADR-0011).
 """
 
 _TOO_MANY_ISSUES = "too many errors; further errors were not listed"
-_NUL = "\x00"  # U+0000: rejected in any field and in the source (RN-41)
+_NUL = "\x00"  # U+0000: rejected in any field (RN-41); in the source by `source_problems`
 _NUL_IN_FIELD = "field contains a NUL character"
 
 # ---------------------------------------------------------------- tokenizer (RFC 4180)
@@ -214,15 +220,8 @@ class _FieldError(Exception):
 
 
 _REQUIRED = "required field is empty"
-# ASCII classes on purpose: `\d` would also accept other Unicode digits, which `Decimal`
-# and `date.fromisoformat` would then read (e.g. Arabic-Indic digits).
-_AMOUNT = re.compile(r"[0-9]+(?:\.[0-9]{1,2})?")
-_TOO_MANY_PLACES = re.compile(r"[0-9]+\.[0-9]{3,}")
-_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# ASCII class on purpose (see `conciliacao.domain.input_formats`).
 _CURRENCY = re.compile(r"[A-Z]{3}")
-# NUMERIC(18,2) holds up to 16 integer digits (RN-41): larger amounts are rejected here
-# instead of failing later in the database with a raw "numeric field overflow".
-_AMOUNT_LIMIT = Decimal("1E16")
 
 
 def _text(value: str) -> str:
@@ -249,31 +248,22 @@ def _identifier(value: str) -> str:
 def _date(value: str) -> date:
     if not value:
         raise _FieldError(_REQUIRED)
-    # `date.fromisoformat` alone also accepts 20260310 and 2026-W11-2; RN-41 is YYYY-MM-DD.
-    if _DATE.fullmatch(value) is None:
-        raise _FieldError("date must be in the format YYYY-MM-DD")
+    # Strict YYYY-MM-DD, shared with the API (`parse_iso_date`).
     try:
-        return date.fromisoformat(value)
-    except ValueError:
-        raise _FieldError("date does not exist") from None
+        return parse_iso_date(value)
+    except InvalidInputFormatError as error:
+        raise _FieldError(error.reason) from None
 
 
 def _amount(value: str) -> Decimal:
     if not value:
         raise _FieldError(_REQUIRED)
-    if _AMOUNT.fullmatch(value) is None:
-        if _TOO_MANY_PLACES.fullmatch(value) is not None:
-            # Rejected, never rounded; places are counted as written (RN-01).
-            raise _FieldError("amount must not have more than 2 decimal places")
-        raise _FieldError(
-            "amount must be digits with an optional decimal point and 1 or 2 decimal places"
-        )
-    amount = Decimal(value)  # built from the text (RN-01)
-    if amount <= 0:
-        raise _FieldError("amount must be greater than zero")
-    if amount >= _AMOUNT_LIMIT:
-        raise _FieldError("amount exceeds 16 integer digits (NUMERIC(18,2))")
-    return amount
+    # Strict format, ``> 0`` and at most 16 integer digits, shared with the API
+    # (`parse_amount`); places are counted as written, never rounded (RN-01).
+    try:
+        return parse_amount(value, allow_zero=False)
+    except InvalidInputFormatError as error:
+        raise _FieldError(error.reason) from None
 
 
 def _currency(value: str) -> str:
@@ -391,20 +381,9 @@ _BUILDERS: dict[BatchType, Callable[[str, _Row], LedgerEntry | Settlement | None
 
 
 def _source_issues(source: str) -> list[BatchValidationIssue]:
-    if not source.strip():
-        return [BatchValidationIssue(None, None, "source must not be empty")]
-    issues: list[BatchValidationIssue] = []
-    if source != source.strip(" \t"):
-        # Rejected, not fixed: the source enters the hash as given (RN-20).
-        message = "source must not have spaces or tabs at the edges"
-        issues.append(BatchValidationIssue(None, None, message))
-    if _NUL in source:
-        issues.append(BatchValidationIssue(None, None, "source must not contain a NUL character"))
-    if len(source) > MAX_IDENTIFIER_LENGTH:
-        # Counted as given: the source is not normalized (RN-20).
-        message = f"source must not exceed {MAX_IDENTIFIER_LENGTH} characters"
-        issues.append(BatchValidationIssue(None, None, message))
-    return issues
+    # Rules shared with the API (`source_problems`): blank, space/TAB at the edges (rejected,
+    # not fixed: the source enters the hash as given, RN-20), NUL and length, counted as given.
+    return [BatchValidationIssue(None, None, problem) for problem in source_problems(source)]
 
 
 def _decode(raw: bytes | bytearray) -> str:

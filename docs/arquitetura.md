@@ -87,9 +87,16 @@ ParsedBatch (domínio: tipo e origem únicos, ao menos um registro, hash no form
   - Chave repetida dentro do arquivo não é tratada no leitor: fica com a RN-21 na importação.
 - **Sem deadlock entre lotes com chaves sobrepostas:** como todo lote grava seus registros na mesma ordem total de chave (comparação de `str` por code point), duas transações nunca esperam uma pela outra em ciclo; no pior caso, a segunda espera a primeira terminar.
 
-## API HTTP (incremento 6a)
+## API HTTP (incrementos 6a e 6b)
 
-Decisões no [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md).
+Decisões no [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md)
+(com a nota do corpo JSON do 6b).
+
+| Rota | Incremento | Caso de uso | Sucesso |
+|---|---|---|---|
+| `POST /batches` | 6a | `ImportBatch` | `201` (novo) / `200` (já existia) |
+| `POST /contracts` | 6b | `RegisterContract` | `201` |
+| `GET /contracts` | 6b | `ListContracts` | `200` |
 
 ```
 POST /batches?source=...&batch_type=settlements|ledger_entries   (corpo: CSV cru, Content-Type: text/csv)
@@ -102,20 +109,39 @@ POST /batches?source=...&batch_type=settlements|ledger_entries   (corpo: CSV cru
   → parse_batch_csv                # BatchValidationError → 422 com errors
   → ImportBatch.execute            # numa UoW nova por requisição; ConflictingRecordError → 409
   → 201 (novo) | 200 (já existia)  {source, batch_type, content_hash, created}
+
+POST /contracts   (corpo: JSON, Content-Type: application/json; sem query)
+  → CorrelationIdMiddleware
+  → read_json_body (dependência)    # require_json_media_type: 415 se não for application/json
+                                   #   (inclusive outros +json, com qualquer corpo); 413 pelo
+                                   #   Content-Length declarado ou ao passar de 64 KiB em streaming
+  → reject_query_parameters        # qualquer parâmetro de query → 422 (só o nome)
+  → parse_json_body(ContractIn)    # JSON inválido ou chave repetida em qualquer nível → 422;
+                                   #   schema estrito (formatos de domain/input_formats.py) → 422
+  → to_contract (mappers)          # Contract do domínio; InvalidCurrencyError etc. → 422
+  → RegisterContract.execute       # numa UoW nova; duplicados/sobrepostos aceitos (RN-06)
+  → 201  {source, currency, fee_rate (6 casas), fixed_fee, amount_tolerance (2 casas), ...}
+
+GET /contracts    (sem query)
+  → reject_query_parameters → ListContracts.execute → 200 [contratos em ordem de inserção]
 ```
 
 - **Módulos** (`src/conciliacao/api/`):
   - `app.py`: raiz de composição (`create_app(session_factory)`) e, junto com `main.py` (que usa as fábricas de engine e de sessão), um dos **únicos** módulos da `api` que importam a `infrastructure` (`SqlAlchemyUnitOfWork`, `parse_batch_csv` e `DEFAULT_MAX_BYTES`). Guarda as implementações num `Wiring` em `app.state`.
   - `main.py`: `conciliacao.api.main:app`; lê `DATABASE_URL` do ambiente na inicialização (sem ela, `RuntimeError` com mensagem clara) e configura os logs JSON (`logs.py`). `pydantic-settings` fica para o item 8.
-  - `dependencies.py`: `get_unit_of_work` (UoW nova por requisição; o caso de uso abre e fecha a transação), `get_batch_parser` e `read_csv_body`. Os testes trocam a UoW, ou o parser, por `app.dependency_overrides`.
-  - `routes/batches.py`: rota fina e síncrona (`def`, [ADR-0006](adr/0006-execucao-sincrona.md)). Valida, chama o parser e **um** caso de uso (`ImportBatch`) e mapeia a resposta.
-  - `schemas.py` (Pydantic `strict`, `extra="forbid"`, `frozen`) e `mappers.py` (`settlements`/`ledger_entries` ↔ `BatchType`, resultado → resposta, issues → `errors`).
-  - `errors.py`: handler central RFC 9457 (`application/problem+json`, `type` `about:blank`, `title` = frase do status, `status`, `detail`, `instance` = `urn:uuid:<correlation_id>`): `BatchValidationError` → 422 com `errors: [{line, field, message}]` (até 1.001 itens); `InvalidBatchError` e validação da query → 422; `ConflictingRecordError` → 409; tamanho → 413; Content-Type → 415; demais erros HTTP do framework (rota inexistente 404, método 405) → o próprio status.
+  - `dependencies.py`: `get_unit_of_work` (UoW nova por requisição; o caso de uso abre e fecha a transação), `get_batch_parser`, `read_csv_body` e `read_json_body` (que compartilham a leitura em streaming com limite, `_read_limited_body`), `require_json_media_type`, `parse_json_body` (decodifica o JSON recusando chaves repetidas e valida com o schema), `reject_query_parameters` (rotas sem query) e `reject_repeated_query_parameters` (`POST /batches`). Os testes trocam a UoW, ou o parser, por `app.dependency_overrides`.
+  - `routes/batches.py` e `routes/contracts.py`: rotas finas e síncronas (`def`, [ADR-0006](adr/0006-execucao-sincrona.md)). Validam, chamam **um** caso de uso (`ImportBatch`, `RegisterContract` ou `ListContracts`) e mapeiam a resposta. O corpo de `POST /contracts` não é parâmetro de corpo do FastAPI (que o decodificaria antes das dependências, sem limite e aceitando chave repetida): é lido por `read_json_body` e validado por `parse_json_body`, e continua documentado no OpenAPI por `openapi_extra` com o schema de `ContractIn`.
+  - `application/contracts.py`: casos de uso `RegisterContract` (grava o `Contract` já validado pelo domínio, numa transação) e `ListContracts` (todos, em ordem de inserção, RN-16). Não há regra de identidade de contrato: duplicados e sobrepostos são gravados, e a RN-06 escolhe o vigente na conciliação.
+  - `schemas.py` (Pydantic `strict`, `extra="forbid"`, `frozen`) e `mappers.py` (`settlements`/`ledger_entries` ↔ `BatchType`, resultado → resposta, issues → `errors`, `ContractIn` → `Contract` e `Contract` → resposta com taxa em 6 casas e valores em 2, por `quantize` com `Inexact` capturado, que nunca arredonda).
+  - `domain/input_formats.py`: formatos estritos de texto da entrada (`parse_amount`, `parse_fee_rate`, `parse_iso_date`, `source_problems`), usados pelo leitor CSV e pela API. Fica no **domínio** (biblioteca padrão pura) porque é a única camada que `api` e `infrastructure` podem importar: a `api` não importa a infraestrutura (ADR-0001), e as duas bordas precisam das mesmas regras da RN-41, escritas uma vez. Erros com motivo fixo, sem eco do valor.
+  - `errors.py`: handler central RFC 9457 (`application/problem+json`, `type` `about:blank`, `title` = frase do status, `status`, `detail`, `instance` = `urn:uuid:<correlation_id>`): `BatchValidationError` → 422 com `errors: [{line, field, message}]` (até 1.001 itens); `InvalidBatchError`, validação da query e do corpo JSON → 422; `InvalidContractError`, `InvalidFeeRateError`, `CurrencyMismatchError` e `InvalidCurrencyError` (contratos) → 422 com texto fixo; `ConflictingRecordError` → 409; tamanho → 413; Content-Type → 415; demais erros HTTP do framework (rota inexistente 404, método 405) → o próprio status.
   - `correlation.py`: middleware ASGI que gera o `correlation_id` (ignora o valor enviado pelo cliente), o vincula às contextvars do structlog, devolve `X-Correlation-ID` em todas as respostas e registra `request_finished` (método, caminho e status). É o **único** `except Exception` (RN-42): registra `unhandled_error` com o `correlation_id`, o tipo da exceção e os locais do traceback, sem a mensagem, e responde 500 genérico.
-- **Sem eco do lote** (RN-41, RN-42): respostas e logs nunca trazem conteúdo do arquivo. As mensagens de `ConflictingRecordError` e `InvalidBatchError` podem citar chaves ou valores, então viram textos fixos; as mensagens das issues já não ecoam conteúdo; a mensagem de exceções inesperadas não é logada (erros do banco carregam os parâmetros do SQL).
+- **Sem eco do lote nem do corpo** (RN-41, RN-42): respostas e logs nunca trazem conteúdo do arquivo nem valores do JSON enviado (as mensagens dos erros de contrato do domínio também viram textos fixos). As mensagens de `ConflictingRecordError` e `InvalidBatchError` podem citar chaves ou valores, então viram textos fixos; as mensagens das issues já não ecoam conteúdo; a mensagem de exceções inesperadas não é logada (erros do banco carregam os parâmetros do SQL).
 - **Query estrita (RN-41):** parâmetro desconhecido → 422 (`extra="forbid"`); parâmetro repetido, como `?source=a&source=b`, → 422 pela dependência de rota `reject_repeated_query_parameters` (que depende de `read_csv_body`, em cache por requisição, para que 415/413 venham antes de qualquer 422 da query, como os demais erros de query) (o FastAPI ficaria com um dos valores em silêncio), mesmo com valores iguais; `source` com mais de 128 caracteres → 422.
 - **Contrato do import-linter:** `API: só app.py e main.py importam infraestrutura e persistência` (`forbidden`, fonte `conciliacao.api`, proibidos `conciliacao.infrastructure`, `sqlalchemy`, `psycopg` e `alembic`). Só os imports de `app.py` e `main.py` são ignorados, então todo módulo novo da `api` já fica coberto sem precisar ser listado. Um segundo contrato, `API: só main.py importa a raiz de composição (app.py)`, proíbe `conciliacao.api.app` em todo o pacote (fonte `conciliacao.api.*`, que cobre cada módulo e subpacote, inclusive os novos; com a fonte `conciliacao.api`, que contém o próprio `app`, o import-linter pularia o par), com exceção de `main.py`, fechando o caminho indireto (um módulo da `api` que importasse `app` alcançaria a infraestrutura por ele).
-- **`Idempotency-Key` (RN-22) pendente:** `POST /batches` ainda não atende a RN-22. Por decisão da usuária, ela fica para o incremento 6c; até lá, o cabeçalho `Idempotency-Key` é ignorado (a reimportação do mesmo conteúdo continua idempotente pelo hash do lote, RN-20).
+- **Corpo JSON (RN-41, 6b):** no máximo 64 KiB (`MAX_JSON_BODY_BYTES` = 65.536 bytes), lido em streaming sem confiar no `Content-Length` (413); chave repetida em qualquer nível do JSON → 422 com o nome da chave, mesmo com valores iguais (coerente com colunas CSV e parâmetros de query repetidos); JSON que o decodificador recusa (malformado, bytes que não são UTF-8/16/32, inteiro com mais de 4.300 dígitos, aninhamento profundo) → 422, nunca 500; corpo que não é objeto JSON → 422 com texto fixo, sem o nome interno do schema; origem com surrogate (U+D800 a U+DFFF, só alcançável por escape JSON) → 422, em vez de 500 no banco. Ordem: 415 → 413 → 422 da query → 422 do corpo. Prazos (`settlement_days`, `date_tolerance_days`) vão de 0 a 2.147.483.647, o limite da coluna `INTEGER`, e acima disso são 422 na borda, antes do banco (sem teto de negócio menor).
+- **Nomes no `detail` dos 422:** nomes de chaves do corpo e de parâmetros de query, que vêm do cliente, são cortados em 64 caracteres (com `…`), têm a barra invertida literal duplicada e os caracteres não imprimíveis (controles como NUL, quebras de linha, caracteres de formatação, surrogates) escapados como `\uXXXX`; valores nunca aparecem.
+- **`Idempotency-Key` (RN-22) pendente:** nem `POST /batches` nem `POST /contracts` atendem ainda a RN-22. Por decisão da usuária, ela fica para o incremento 6c; até lá, o cabeçalho `Idempotency-Key` é ignorado. Em `POST /batches`, a reimportação do mesmo conteúdo continua idempotente pelo hash do lote (RN-20). Em `POST /contracts`, **não**: um reenvio (por exemplo, retentativa após timeout) grava um contrato duplicado, e a RN-06 passa a lançar `AmbiguousContractError` na conciliação das transações da vigência sobreposta, que ficam `PENDENTE` (RN-06). Chaves com mais de uma liquidação continuam `DUPLICADO` (RN-14, RN-15), porque não buscam contrato; o `PENDENTE` por contrato ambíguo vale para os demais casos.
 - **Sem autenticação** (decisão da usuária, MVP): a API não deve ser exposta publicamente sem uma camada de autenticação à frente.
 
 ## Fluxo principal (conciliação)

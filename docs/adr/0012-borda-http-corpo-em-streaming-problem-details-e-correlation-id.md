@@ -82,3 +82,26 @@ dependências, e a checagem de parâmetro repetido (`reject_repeated_query_param
 `read_csv_body`, que o FastAPI guarda em cache por requisição: o corpo continua sendo lido uma única
 vez. Por exemplo, `?source=a&source=a` com `Content-Type: application/json` responde 415, e com corpo
 acima de 10 MiB, 413; com corpo válido, 422.
+
+### Nota: corpo JSON de `POST /contracts` (incremento 6b, sem mudança na decisão)
+A mesma decisão vale para o corpo JSON. Ele **não** é declarado como parâmetro de corpo do FastAPI,
+que o leria inteiro antes de qualquer dependência (sem limite de tamanho; um corpo `+json` malformado
+respondia 422 antes do 415) e ficaria em silêncio com o último valor de uma chave repetida. Em vez
+disso:
+
+- `read_json_body` (dependência assíncrona) verifica o media type com `require_json_media_type`
+  (só `application/json`, como o CSV: sem distinção de maiúsculas, parâmetros ignorados, outros
+  `+json` recusados) → 415, e lê o corpo com o **mesmo** código de streaming de `read_csv_body`
+  (`_read_limited_body`: 413 imediato pelo `Content-Length` declarado, corte no pedaço que
+  ultrapassaria o limite, com ou sem `Content-Length`). O limite é `MAX_JSON_BODY_BYTES` = 64 KiB
+  (65.536 bytes, RN-41), uma constante da API: não depende do leitor CSV.
+- `parse_json_body` decodifica com `json.loads` e um `object_pairs_hook` que recusa chave repetida
+  em qualquer nível (422 com o nome, nunca o valor, mesmo com valores iguais, como colunas CSV e
+  parâmetros de query repetidos) e valida com `model_validate` do schema estrito; os erros mantêm
+  o formato do FastAPI (`body.<campo>`). JSON que o decodificador recusa sem `JSONDecodeError`
+  (bytes que não são UTF-8/16/32, inteiro com mais de 4.300 dígitos, aninhamento profundo, que
+  cabem em 64 KiB) também vira 422, nunca 500.
+- Ordem: 415 → 413 → 422 da query → 422 do corpo. O corpo continua documentado no OpenAPI por
+  `openapi_extra`, com o schema de `ContractIn`.
+- Nomes de chaves e de parâmetros ecoados no `detail` de um 422 são cortados em 64 caracteres
+  (com `…`), têm a barra invertida literal duplicada e os caracteres não imprimíveis escapados como `\uXXXX`; valores continuam fora.

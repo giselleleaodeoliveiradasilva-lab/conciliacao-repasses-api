@@ -175,9 +175,60 @@ por requisição (um valor enviado pelo cliente é ignorado), que também aparec
 inesperado responde `500` genérico, sem detalhes internos, e fica no log com esse identificador.
 A documentação interativa fica em `http://127.0.0.1:8000/docs`.
 
-> **Pendente (RN-22):** o cabeçalho `Idempotency-Key` ainda **não** é suportado. Por decisão da
-> usuária, ele fica para o incremento 6c; até lá, é ignorado. Reenviar o mesmo arquivo continua seguro
-> pela idempotência do hash do lote (RN-20: `200`, nada gravado).
+Cadastrar um contrato (`POST /contracts`): corpo JSON com `Content-Type: application/json`, sem
+parâmetros de query. Valores e taxa vão como **string** (número JSON é rejeitado); a taxa tem até 6
+casas e `0 ≤ taxa < 1`; `amount_tolerance` é opcional (omitida, vale `0.00`); `valid_until` é
+obrigatório, com `null` para vigência indeterminada.
+
+```bash
+curl -i -X POST "http://127.0.0.1:8000/contracts" \
+  -H "Content-Type: application/json" \
+  -d '{"source": "ACQUIRER_A", "currency": "BRL", "fee_rate": "0.0199", "fixed_fee": "0.50",
+       "amount_tolerance": "0.05", "settlement_days": 2, "date_tolerance_days": 1,
+       "valid_from": "2026-01-01", "valid_until": null}'
+```
+
+```http
+HTTP/1.1 201 Created
+content-type: application/json
+x-correlation-id: 0b9e7c41-5d2a-4f8e-8c3b-7a1d6e2f9c55
+
+{"source":"ACQUIRER_A","currency":"BRL","fee_rate":"0.019900","fixed_fee":"0.50","amount_tolerance":"0.05","settlement_days":2,"date_tolerance_days":1,"valid_from":"2026-01-01","valid_until":null}
+```
+
+Listar os contratos (`GET /contracts`), em ordem de cadastro, no mesmo formato da resposta do
+`POST`:
+
+```bash
+curl -i "http://127.0.0.1:8000/contracts"
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+
+[{"source":"ACQUIRER_A","currency":"BRL","fee_rate":"0.019900","fixed_fee":"0.50","amount_tolerance":"0.05","settlement_days":2,"date_tolerance_days":1,"valid_from":"2026-01-01","valid_until":null}]
+```
+
+| Situação (`POST /contracts`) | Status |
+|---|---|
+| Contrato válido (inclusive duplicado ou com vigência sobreposta) | `201` |
+| Corpo acima de 64 KiB (com ou sem `Content-Length`) | `413` |
+| `Content-Type` diferente de `application/json` (inclusive outros `+json`) | `415` |
+| JSON inválido, chave repetida, campo desconhecido, ausente ou fora do formato, prazo acima de 2147483647, moeda fora de `^[A-Z]{3}$`, qualquer parâmetro de query | `422` |
+
+A ordem é `415` → `413` → `422`. Os `422` citam o campo (nomes longos cortados em 64 caracteres,
+caracteres de controle escapados), nunca o valor enviado. `GET /contracts` com qualquer parâmetro de
+query também responde `422`.
+
+> **Pendente (RN-22):** o cabeçalho `Idempotency-Key` ainda **não** é suportado, nem em
+> `POST /batches` nem em `POST /contracts`. Por decisão da usuária, ele fica para o incremento 6c;
+> até lá, é ignorado. Reenviar o mesmo arquivo continua seguro pela idempotência do hash do lote
+> (RN-20: `200`, nada gravado). Reenviar o mesmo contrato, **não**: cada reenvio (por exemplo, uma
+> retentativa após timeout) grava um contrato duplicado, e a conciliação das transações da vigência
+> repetida fica `PENDENTE` por contrato ambíguo (`AmbiguousContractError`, RN-06). A exceção são as
+> chaves com mais de uma liquidação, que continuam `DUPLICADO` (RN-14, RN-15), porque não buscam
+> contrato.
 
 ## Roadmap
 
@@ -186,6 +237,6 @@ A documentação interativa fica em `http://127.0.0.1:8000/docs`.
 - [x] 3. Motor de conciliação (domínio puro)
 - [x] 4. Persistência e migrações
 - [x] 5. Importação CSV idempotente
-- [ ] 6. API REST (6a — base da API e `POST /batches` — entregue)
+- [ ] 6. API REST (6a — base da API e `POST /batches` — entregue; 6b — cadastro e listagem de contratos — entregue)
 - [ ] 7. Auditoria com hash encadeado e estorno/ajuste
 - [ ] 8. Docker, CI e exemplos de uso

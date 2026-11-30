@@ -30,6 +30,7 @@ Termos em negrito estão definidos no [Glossário](glossario.md).
 - Valores monetários de entrada com **mais de 2 casas decimais são rejeitados** — nunca arredondados silenciosamente.
   - Contam-se as casas **representadas**, não apenas as significativas: `10.250` é rejeitado mesmo valendo `10,25`.
   - Notação exponencial é aceita se o expoente resultar em no máximo 2 casas (`1.0E+2` → `100,00`; `1E-3` é rejeitado).
+  - Escopo: as duas regras acima valem para a construção de `Money` no domínio, a partir de um `Decimal`. Os formatos de texto aceitos na borda (CSV e API) são mais estritos e estão na RN-41, que rejeita notação científica na entrada.
   - `Money` não tem teto de magnitude; o limite de armazenamento é definido na persistência (ver RN-41).
 
 ### RN-02 — Value Object `Money`
@@ -211,15 +212,19 @@ Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) 
 
 ### RN-41 — Validação de entrada
 - No MVP, valores brutos e líquidos de entrada devem ser `> 0` (chargebacks e valores negativos estão fora do escopo). Essa validação é da borda (API/importação), não das entidades de domínio nem de `Money`, que aceita zero e negativos (necessários para diferenças da RN-05).
-- Limite de armazenamento: valores monetários são persistidos como `NUMERIC(18,2)` e taxas como `NUMERIC(9,6)` ([ADR-0002](adr/0002-decimal-e-arredondamento.md)), ou seja, até 16 dígitos inteiros; valores acima disso são rejeitados na borda/persistência com erro explícito, nunca truncados.
+- Limite de armazenamento: valores monetários são persistidos como `NUMERIC(18,2)` e taxas como `NUMERIC(9,6)` ([ADR-0002](adr/0002-decimal-e-arredondamento.md)), ou seja, até 16 dígitos inteiros; valores acima disso são rejeitados na borda/persistência com erro explícito, nunca truncados. Prazos em dias do contrato (`settlement_days`, `date_tolerance_days`) são persistidos em `INTEGER` e aceitam de 0 a 2.147.483.647; acima disso, a API responde `422` na borda, antes do banco (não há teto de negócio menor).
 - Campos desconhecidos são rejeitados (`extra="forbid"`).
 - Campos obrigatórios ausentes ou vazios geram erro com indicação do campo e, no CSV, da linha.
 - Arquivos de importação têm tamanho máximo configurável; arquivos maiores são rejeitados antes do processamento.
 - Importação CSV (MVP): UTF-8 (BOM descartado), cabeçalho obrigatório, separador `,`, aspas no padrão RFC 4180, datas `AAAA-MM-DD`; a origem é parâmetro da importação. As colunas podem vir em qualquer ordem, mas o conjunto deve ser exatamente o do tipo de lote (colunas desconhecidas ou repetidas são rejeitadas); `gross_amount` da liquidação é opcional (coluna ausente ou vazia). Tamanho máximo padrão: 10 MiB.
 - Valores monetários de entrada aceitam apenas dígitos com ponto decimal opcional e até 2 casas (zeros à esquerda são aceitos); sinal, notação científica, separador de milhar, vírgula decimal e espaços internos são rejeitados.
+- Taxas percentuais de entrada (`fee_rate`) aceitam apenas dígitos com ponto decimal opcional e até 6 casas, com `0 ≤ taxa < 1` (RN-04; zeros à esquerda são aceitos, como em `00.5`); sinal, notação científica, separador de milhar, vírgula decimal e espaços internos são rejeitados. Tarifa fixa e tolerância de valor seguem o formato monetário e aceitam zero (RN-04, RN-05).
+- Na API, valores monetários e a taxa trafegam como string JSON nesses formatos; número JSON (inteiro ou com casas, como `0.0199` sem aspas) é rejeitado com `422`.
+- Corpo JSON das requisições de escrita da API: tamanho máximo de 64 KiB (65.536 bytes), verificado durante a leitura, sem confiar no `Content-Length` declarado; corpo maior é rejeitado com `413` antes de qualquer validação do JSON. Chave repetida em qualquer nível do objeto JSON é rejeitada com `422`, que nomeia só a chave (nunca o valor), mesmo quando os valores são iguais.
 - Os erros de um arquivo são reportados juntos (`BatchValidationError`, com linha, campo e mensagem), até o teto de 1.000 erros: ao atingi-lo, a leitura para e um item final indica que há erros não listados. Nada é gravado. A linha é a linha física do arquivo onde o registro começa (cabeçalho = linha 1). Campo obrigatório inválido (inclusive só com espaços Unicode, como NBSP) rejeita o lote.
 - Na importação CSV, arquivo sem registros (apenas cabeçalho) é reportado como item de `BatchValidationError`.
 - O caractere NUL (U+0000) é rejeitado em qualquer campo e na origem, como item de `BatchValidationError`.
+- A origem também rejeita code points surrogate (U+D800 a U+DFFF), que não podem ser gravados nem devolvidos em UTF-8 e só chegam por escape JSON (o CSV é UTF-8 estrito); na API, `422`, sem eco do valor.
 - Um registro (cabeçalho ou linha de dados) tem no máximo 32 campos; acima disso, um item de `BatchValidationError` é reportado e o restante do registro é ignorado.
 - Os identificadores `source` (origem), `transaction_id` e `settlement_id` têm no máximo 128 caracteres. O limite é validado na borda (leitor CSV, como item de `BatchValidationError`; parâmetros da API, com `422`) e também no banco, como defesa.
 
