@@ -36,6 +36,7 @@ from conciliacao.domain.reconciliation import (
 )
 from conciliacao.domain.settlement_calendar import CalendarDaysCalendar
 from conciliacao.domain.stored_result import StoredReconciliationResult
+from conciliacao.domain.transitions import require_allowed_transition
 
 
 class KeyOutcome(Enum):
@@ -165,7 +166,8 @@ class RunReconciliation:
 
         A first ``PENDENTE`` result gets no event: there was no transition. The only other
         case reaching here is ``PENDENTE`` (or none) to a finalized status, the automatic
-        transition allowed by RN-30.
+        transition allowed by RN-30, confirmed against the domain table
+        (`require_allowed_transition`).
         """
         stored = StoredReconciliationResult(
             result_id=self._ids.new_id(),
@@ -175,6 +177,11 @@ class RunReconciliation:
             reference_date=reference_date,
             previous_result_id=None if previous is None else previous.result_id,
         )
+        if previous is not None:
+            # Always allowed here (see `_apply`); the RN-30 table is the single source.
+            require_allowed_transition(
+                AuditEventType.TRANSICAO_AUTOMATICA, previous.status, stored.status
+            )
         uow.reconciliation_results.add(stored)
         if stored.status is _PENDENTE:
             return

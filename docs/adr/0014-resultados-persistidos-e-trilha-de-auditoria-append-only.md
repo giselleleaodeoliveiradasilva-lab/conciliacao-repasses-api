@@ -240,3 +240,10 @@ parte à pergunta 1. A pergunta 2 continua para o 7c. Também trata a corrida ci
 `ListAuditEvents` e `VerifyAuditChain` ganharam as rotas `GET /audit-events` e
 `GET /audit-events/verification` no 7b2
 ([ADR-0016](0016-borda-http-da-conciliacao-e-da-auditoria.md)).
+
+## Nota (incremento 7c1, acréscimo — a decisão acima não muda)
+A pergunta em aberto 2 foi resolvida no
+[ADR-0017](0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md) (D11): a resolução de
+`DUPLICADO` não indica qual liquidação é aceita; o motivo documenta a escolha. A porta de
+resultados ganhou um método de leitura, `find_by_id(result_id)`, usado pelas ações manuais; ela
+continua só com inserção e leitura (RN-32).

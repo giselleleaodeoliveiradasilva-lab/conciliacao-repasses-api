@@ -968,6 +968,10 @@ def _list_results_via(uow: UnitOfWork) -> None:
     uow.reconciliation_results.list_all()
 
 
+def _find_result_via(uow: UnitOfWork) -> None:
+    uow.reconciliation_results.find_by_id(_FIRST_RESULT.result_id)
+
+
 def _results_of(uow: UnitOfWork) -> ReconciliationResultRepository:
     return uow.reconciliation_results
 
@@ -978,6 +982,10 @@ def _add_result_in(repository: object) -> None:
 
 def _current_result_in(repository: object) -> None:
     cast(ReconciliationResultRepository, repository).current(_KEY_A)
+
+
+def _find_result_in(repository: object) -> None:
+    cast(ReconciliationResultRepository, repository).find_by_id(_FIRST_RESULT.result_id)
 
 
 def _add_result_in_a_savepoint_then_abort(uow: UnitOfWork) -> None:
@@ -1088,6 +1096,35 @@ class ReconciliationResultContract:
             _commit_results(uow, _SECOND_RESULT)
         assert _stored_results(uow) == ()
 
+    def test_rn30_result_is_found_by_its_id_current_or_not(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_results(uow, _FIRST_RESULT, _OTHER_KEY_RESULT, _SECOND_RESULT)
+        # Act / Assert: an older result of the key is still found, unchanged
+        with uow:
+            assert uow.reconciliation_results.find_by_id(_FIRST_RESULT.result_id) == _FIRST_RESULT
+            assert uow.reconciliation_results.find_by_id(_SECOND_RESULT.result_id) == _SECOND_RESULT
+            assert (
+                uow.reconciliation_results.find_by_id(_OTHER_KEY_RESULT.result_id)
+                == _OTHER_KEY_RESULT
+            )
+
+    def test_rn30_unknown_result_id_is_not_found(self, uow: UnitOfWork) -> None:
+        # Arrange
+        _commit_results(uow, _FIRST_RESULT)
+        # Act / Assert
+        with uow:
+            assert uow.reconciliation_results.find_by_id(UUID(int=77, version=4)) is None
+
+    def test_rn30_result_added_in_the_transaction_is_found_by_its_id_only_inside_it(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Act / Assert
+        with uow:
+            uow.reconciliation_results.add(_FIRST_RESULT)
+            assert uow.reconciliation_results.find_by_id(_FIRST_RESULT.result_id) == _FIRST_RESULT
+        with uow:
+            assert uow.reconciliation_results.find_by_id(_FIRST_RESULT.result_id) is None
+
     def test_rn30_results_without_commit_are_discarded(self, uow: UnitOfWork) -> None:
         # Arrange
         with uow:
@@ -1113,6 +1150,7 @@ class ReconciliationResultContract:
             pytest.param(_add_result_via, id="add"),
             pytest.param(_current_result_via, id="current"),
             pytest.param(_list_results_via, id="list-all"),
+            pytest.param(_find_result_via, id="find-by-id"),
         ],
     )
     def test_rn30_results_are_unusable_outside_the_block(
@@ -1127,7 +1165,11 @@ class ReconciliationResultContract:
 
     @pytest.mark.parametrize(
         "use",
-        [pytest.param(_add_result_in, id="add"), pytest.param(_current_result_in, id="current")],
+        [
+            pytest.param(_add_result_in, id="add"),
+            pytest.param(_current_result_in, id="current"),
+            pytest.param(_find_result_in, id="find-by-id"),
+        ],
     )
     def test_rn30_results_repository_kept_after_leaving_is_unusable(
         self, uow: UnitOfWork, use: Callable[[object], object]
@@ -1335,7 +1377,7 @@ class AuditEventContract:
                 {"add", "last_for_append", "list_all", "list_for_verification"},
                 id="events",
             ),
-            pytest.param(_results_of, {"add", "current", "list_all"}, id="results"),
+            pytest.param(_results_of, {"add", "current", "find_by_id", "list_all"}, id="results"),
             pytest.param(_run_lock_of, {"acquire"}, id="run-lock"),
         ],
     )

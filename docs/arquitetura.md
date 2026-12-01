@@ -45,7 +45,7 @@ Decisões registradas no [ADR-0008](adr/0008-decisoes-de-persistencia-do-esquema
 - Limite numérico (RN-41): magnitude acima de `NUMERIC(18,2)` / `NUMERIC(9,6)` é rejeitada pelo banco (`numeric field overflow`), nunca truncada. **Casas decimais extras, porém, são arredondadas em silêncio pelo PostgreSQL** (meio para longe do zero) na coerção ao tipo da coluna, antes de qualquer `CHECK`: um `INSERT` direto de `100.005` vira `100.01`, e `0.0199995` em `fee_rate` vira `0.020000`. A proteção da RN-01 é gravar **exclusivamente via domínio e mapeadores**: `Money` rejeita mais de 2 casas e `Contract` rejeita taxa com mais de 6.
   - **Requisito para os repositórios (incremento 4b):** toda escrita passa pelas entidades de domínio e por `infrastructure/db/mappers.py`; nunca `INSERT`/`UPDATE` com valores crus vindos da borda. O teste de caracterização `test_rn01_rn41_database_silently_rounds_extra_decimal_places_on_direct_insert` documenta esse comportamento do banco.
 - Repositórios e Unit of Work ([ADR-0009](adr/0009-repositorios-idempotentes-e-unit-of-work.md)):
-  - Portas em `application/ports.py` (`typing.Protocol`, sem SQLAlchemy): `LedgerEntryRepository`, `SettlementRepository` e `ContractRepository` (`add`, `list_all`), `BatchRepository` (`add`, `find_by_hash`), `IdempotencyKeyRepository` (`claim`, `find`, `complete`, RN-22), `ReconciliationResultRepository` (`add`, `current`, `list_all`, RN-30) e `AuditEventRepository` (`last_for_append`, `add`, `list_all`, `list_for_verification`, RN-31 a RN-33), só inserção e leitura nos dois últimos (RN-32), `ReconciliationRunLock` (`acquire`, RN-23, [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md)) e `UnitOfWork` (gerenciador de contexto com os sete repositórios e o lock de execução, `savepoint()` e `commit()` explícito; sair sem commit ou por exceção desfaz o que não foi confirmado; exceção saindo de um `savepoint()` desfaz só o que foi escrito dentro dele). Também as portas `Clock` (`now()`) e `IdGenerator` (`new_id()`), injetadas (RN-16).
+  - Portas em `application/ports.py` (`typing.Protocol`, sem SQLAlchemy): `LedgerEntryRepository`, `SettlementRepository` e `ContractRepository` (`add`, `list_all`), `BatchRepository` (`add`, `find_by_hash`), `IdempotencyKeyRepository` (`claim`, `find`, `complete`, RN-22), `ReconciliationResultRepository` (`add`, `current`, `find_by_id`, `list_all`, RN-30) e `AuditEventRepository` (`last_for_append`, `add`, `list_all`, `list_for_verification`, RN-31 a RN-33), só inserção e leitura nos dois últimos (RN-32), `ReconciliationRunLock` (`acquire`, RN-23, [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md)) e `UnitOfWork` (gerenciador de contexto com os sete repositórios e o lock de execução, `savepoint()` e `commit()` explícito; sair sem commit ou por exceção desfaz o que não foi confirmado; exceção saindo de um `savepoint()` desfaz só o que foi escrito dentro dele). Também as portas `Clock` (`now()`) e `IdGenerator` (`new_id()`), injetadas (RN-16).
   - Implementações em `infrastructure/db/`: `repositories.py` (`SqlAlchemy*Repository`), `unit_of_work.py` (`SqlAlchemyUnitOfWork`, que recebe um `sessionmaker`) e `session.py` (`create_database_engine(url)` com `READ COMMITTED` e `create_session_factory(engine)`). Escrita e leitura sempre via `mappers.py`; só entidades de domínio cruzam as portas.
   - RN-21: lançamentos e liquidações são gravados com `INSERT ... ON CONFLICT (chave de negócio) DO NOTHING RETURNING`; se nada for inserido, o registro existente é lido e comparado com a entidade inteira (idêntico → no-op; diferente → `ConflictingRecordError`, sem sobrescrever). Na corrida pela **mesma chave**, o PostgreSQL faz a segunda transação esperar a primeira, então a violação de `UNIQUE` não vaza. O alvo do conflito é só a chave de negócio, então violações de `CHECK` continuam aparecendo como erro do banco. A atomicidade do lote vem do rollback da UoW.
   - Lotes (RN-20): tabela `batches` (migração `0002`) com `UNIQUE (content_hash)`, `CHECK` do formato do hash (`^[0-9a-f]{64}$`) e do `batch_type` (valores de `BatchType`). `SqlAlchemyBatchRepository.add` usa `INSERT ... ON CONFLICT (content_hash) DO NOTHING RETURNING` e devolve se gravou; `find_by_hash` lê pelo hash.
@@ -58,7 +58,7 @@ Decisões registradas no [ADR-0008](adr/0008-decisoes-de-persistencia-do-esquema
 
 ## Resultados persistidos e trilha de auditoria (incremento 7a)
 
-Decisões no [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), que complementa o [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md). No 7a não havia endpoints; `VerifyAuditChain` e `ListAuditEvents` ganharam as rotas `GET /audit-events/verification` e `GET /audit-events` no 7b2 (seção API HTTP, [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md)). O motor de conciliação não foi tocado. O caso de uso que usa essa persistência é o `RunReconciliation` (7b1, seção seguinte).
+Decisões no [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), que complementa o [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md). No 7a não havia endpoints; `VerifyAuditChain` e `ListAuditEvents` ganharam as rotas `GET /audit-events/verification` e `GET /audit-events` no 7b2 (seção API HTTP, [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md)). O motor de conciliação não foi tocado. Os casos de uso que usam essa persistência são o `RunReconciliation` (7b1) e as ações manuais `AdjustResult`, `ResolveDuplicate` e `ReverseResult` (7c1), nas seções seguintes.
 
 ```
 caso de uso do 7b/7c (uma UnitOfWork)
@@ -287,6 +287,43 @@ RunReconciliation.execute(reference_date, correlation_id)   # application/reconc
 - **Corrida com outro escritor de resultados** (sem o lock de execução): `SqlAlchemyReconciliationResultRepository.add` traduz a violação de `uq_reconciliation_results_first_result_per_key` ou `uq_reconciliation_results_previous_result_id` em `StaleReconciliationResultError` (causa encadeada); outros erros de integridade saem como estão. A execução inteira é desfeita.
 - **Verificação da cadeia tolerante a linhas ilegíveis:** `AuditEventRepository.list_for_verification` devolve `UnreadableAuditEvent(event_id)` para a linha que o domínio recusa (ex.: autor só com `U+00A0`). No PostgreSQL o instante é lido em UTC e só quando o Python o representa (senão `NULL`), então `'infinity'` ou ano 10000 não derrubam o driver; `VerifyAuditChain` aponta a linha como `INVALID_CONTENT`.
 - **Testes:** unitários com fakes (`tests/unit/application/test_run_reconciliation.py`); no PostgreSQL (`tests/integration/test_run_reconciliation.py`), ponta a ponta, duas execuções simultâneas (a segunda espera a chave `RECONRUN` em `pg_locks`), corrida com escritor sem lock e tradução restrita do erro de integridade; adulteração com `INVALID_CONTENT` em `tests/integration/test_audit_trail.py`.
+
+## Ações manuais de ajuste, resolução e estorno (incremento 7c1)
+
+Decisões no [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md) (`Aceito`). Só domínio e aplicação: **não há rotas HTTP** no 7c1 (ficam para o 7c2). O motor não foi alterado.
+
+```
+AdjustResult.execute(result_id, reason, author, correlation_id)             # DIVERGENTE → CONCILIADO
+ResolveDuplicate.execute(result_id, new_status, discrepancies, reason, ...)  # DUPLICADO → CONCILIADO | DIVERGENTE
+ReverseResult.execute(result_id, reason, author, correlation_id)            # CONCILIADO → PENDENTE
+  → ManualCorrection(kind, new_status, discrepancies, reason, author)       # domínio, antes de abrir a UoW:
+        # motivo ≤ 1.000 e autor ≤ 128 caracteres, não vazios, sem NUL, UTF-8;
+        # autor ≠ "sistema" (sem diferenciar maiúsculas nem espaços nas bordas);
+        # divergências: nenhuma p/ CONCILIADO e PENDENTE; ≥ 1, sem repetição, sem DUPLICIDADE
+        # e sem VALOR junto de MOEDA p/ DIVERGENTE (par e órfão podem se misturar),
+        # guardadas na ordem fixa → senão InvalidManualActionError
+  → uma UnitOfWork (_ManualAction, application/manual_actions.py):
+      → reconciliation_run_lock.acquire()                  # RECONRUN, antes de qualquer leitura
+      → original = reconciliation_results.find_by_id(result_id)
+                                                           # None → ReconciliationResultNotFoundError
+      → current(original.key) é o original?                # não → StaleReconciliationResultError
+      → corrected_result(original, correção, id novo)      # domínio: require_allowed_transition
+                                                           #   (RN-30) → senão InvalidTransitionError;
+                                                           #   mesma chave e reference_date,
+                                                           #   previous_result_id = original
+      → reconciliation_results.add(novo)
+      → AppendAuditEvent: AJUSTE | RESOLUCAO | ESTORNO     # AUDITCHN depois de RECONRUN;
+                                                           #   entity_id = result_id novo,
+                                                           #   previous_state = status do original
+      → commit (único); qualquer erro desfaz tudo
+  → StoredReconciliationResult novo
+```
+
+- **Tabela de transições (RN-30):** `require_allowed_transition(kind, previous, new)` em `domain/transitions.py`, por tipo de evento; `RunReconciliation` também a consulta antes de gravar `PENDENTE` → finalizado (sem mudança de comportamento).
+- **Só o vigente:** a ação sobre um resultado que já tem sucessor recebe `StaleReconciliationResultError`; duas ações simultâneas sobre o mesmo resultado são serializadas por `RECONRUN`, e a segunda recebe esse erro.
+- **Estorno e a execução seguinte (RN-23):** o `PENDENTE` aberto por estorno é reclassificado com os dados atuais, como qualquer `PENDENTE`; sem dados novos, volta ao mesmo status, com novo resultado e evento `TRANSICAO_AUTOMATICA` (o primeiro item da RN-23 não se aplica: o estorno abriu um novo ciclo).
+- **Resolução de `DUPLICADO`:** não registra qual liquidação é aceita; o motivo documenta a escolha.
+- **Testes:** domínio (`tests/unit/domain/test_transitions.py`: as 64 combinações da tabela, entrada da correção, limites 128/1.000 e +1); aplicação com fakes (`tests/unit/application/test_manual_actions.py`: cada ação, vigente/não vigente/inexistente, divergências, `sistema`, lock antes de ler, commit único, desfazimento por erro de evento, de `add` e de commit, fluxo do estorno com a execução seguinte); PostgreSQL (`tests/integration/test_manual_actions.py`: ponta a ponta com `VerifyAuditChain`, ação que espera `RECONRUN` em `pg_locks` durante uma execução, duas ações concorrentes, fluxo do estorno). `find_by_id` passa pela bateria `ReconciliationResultContract`.
 
 ## Fluxo principal (conciliação)
 

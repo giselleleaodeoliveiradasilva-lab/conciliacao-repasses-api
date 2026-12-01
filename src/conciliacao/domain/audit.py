@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from uuid import UUID
 
+from conciliacao.domain._validation import require_storable_text
 from conciliacao.domain.errors import InvalidAuditEventError
 from conciliacao.domain.reconciliation import ReconciliationStatus
 
@@ -50,21 +51,11 @@ class AuditEntityType(Enum):
     """A stored reconciliation result (`StoredReconciliationResult`)."""
 
 
-def _require_storable_text(name: str, value: str) -> None:
-    # NUL cannot be stored in a PostgreSQL text column and a lone surrogate has no UTF-8
-    # form: either would break the round trip that the hash relies on (RN-33).
-    if "\x00" in value:
-        raise InvalidAuditEventError(f"{name} must not contain NUL (U+0000)")
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError as error:
-        raise InvalidAuditEventError(f"{name} must be encodable in UTF-8") from error
-
-
 def _require_text(name: str, value: object) -> None:
     if not isinstance(value, str) or not value.strip():
         raise InvalidAuditEventError(f"{name} must be a non-blank str, got {value!r}")
-    _require_storable_text(name, value)
+    # The round trip to the database must keep the text, since the hash relies on it (RN-33).
+    require_storable_text(name, value, InvalidAuditEventError)
 
 
 def _require_uuid(name: str, value: object) -> None:

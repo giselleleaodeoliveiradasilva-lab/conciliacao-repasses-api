@@ -114,6 +114,33 @@ class StaleReconciliationResultError(DomainError):
     """
 
 
+class InvalidTransitionError(DomainError):
+    """A status transition not allowed by RN-30 for its kind.
+
+    Allowed: automatic ``PENDENTE`` to ``CONCILIADO``/``DIVERGENTE``/``DUPLICADO``; adjustment
+    ``DIVERGENTE`` to ``CONCILIADO``; resolution ``DUPLICADO`` to ``CONCILIADO``/``DIVERGENTE``;
+    reversal ``CONCILIADO`` to ``PENDENTE``. Anything else raises this error and nothing is
+    stored. HTTP mapping is decided in 7c2 (ADR-0017).
+    """
+
+
+class ReconciliationResultNotFoundError(DomainError):
+    """No stored reconciliation result has the given ``result_id`` (RN-30, ADR-0017).
+
+    Raised by the manual actions (adjustment, resolution, reversal); nothing is stored.
+    """
+
+
+class InvalidManualActionError(DomainError):
+    """A manual action (adjustment, resolution, reversal) has invalid input (RN-30, RN-31).
+
+    E.g. a blank reason or author, an author or reason over its length limit, the reserved
+    engine author ``sistema`` (ignoring case and edge spaces), text with NUL or not encodable
+    in UTF-8, or discrepancies that do not fit the new status (RN-11 to RN-14). Nothing is
+    stored.
+    """
+
+
 class InvalidReferenceDateError(DomainError):
     """The reference date of a reconciliation run is not a plain `date` (RN-13, RN-40).
 

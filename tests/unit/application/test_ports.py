@@ -34,7 +34,11 @@ def _public_methods(port: type) -> set[str]:
             {"add", "last_for_append", "list_all", "list_for_verification"},
             id="events",
         ),
-        pytest.param(ReconciliationResultRepository, {"add", "current", "list_all"}, id="results"),
+        pytest.param(
+            ReconciliationResultRepository,
+            {"add", "current", "find_by_id", "list_all"},
+            id="results",
+        ),
     ],
 )
 def test_rn32_append_only_repositories_expose_only_insert_and_read(

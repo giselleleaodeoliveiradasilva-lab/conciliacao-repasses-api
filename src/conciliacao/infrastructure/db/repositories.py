@@ -44,6 +44,7 @@ text collation (ADR-0008 item 1). The reconciliation engine sorts by key anyway 
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from uuid import UUID
 
 from psycopg.errors import UniqueViolation
 from sqlalchemy import DateTime, case, func, select, update
@@ -396,6 +397,15 @@ class SqlAlchemyReconciliationResultRepository(_SessionRepository):
             )
             .order_by(ReconciliationResultModel.id.desc())
             .limit(1)
+        ).one_or_none()
+        return None if model is None else stored_result_from_model(model)
+
+    def find_by_id(self, result_id: UUID) -> StoredReconciliationResult | None:
+        """Return the result with `result_id` (``UNIQUE (result_id)``), or ``None``."""
+        model = self._session.scalars(
+            select(ReconciliationResultModel).where(
+                ReconciliationResultModel.result_id == result_id
+            )
         ).one_or_none()
         return None if model is None else stored_result_from_model(model)
 

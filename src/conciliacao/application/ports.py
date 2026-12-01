@@ -210,6 +210,13 @@ class ReconciliationResultRepository(Protocol):
         """Return the current (most recent) result of `key`, or ``None`` if it has none."""
         ...
 
+    def find_by_id(self, result_id: UUID) -> StoredReconciliationResult | None:
+        """Return the result with `result_id`, current or not, or ``None`` if there is none.
+
+        Used by the manual actions, which reference a result by its id (RN-30, ADR-0017).
+        """
+        ...
+
     def list_all(self) -> tuple[StoredReconciliationResult, ...]:
         """Return every stored result, in insertion order (deterministic, RN-16)."""
         ...

@@ -355,5 +355,5 @@ As três leituras não aceitam parâmetros de query (`422`) e não têm paginaç
 - [x] 4. Persistência e migrações
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
-- [ ] 7. Auditoria com hash encadeado e estorno/ajuste (7a — entregue: resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — entregue: caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — entregue: rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c pendente: ajuste, resolução e estorno manuais)
+- [ ] 7. Auditoria com hash encadeado e estorno/ajuste (7a — entregue: resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — entregue: caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — entregue: rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c1 — entregue: casos de uso de ajuste, resolução e estorno manuais, sem rotas; 7c2 pendente: rotas HTTP das ações manuais e consulta de um resultado por id)
 - [ ] 8. Docker, CI e exemplos de uso

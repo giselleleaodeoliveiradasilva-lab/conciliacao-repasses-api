@@ -17,6 +17,7 @@ the committed state and discards uncommitted copies on rollback.
 """
 
 from dataclasses import replace
+from uuid import UUID
 
 from conciliacao.application.ports import (
     IdempotencyRecord,
@@ -163,6 +164,10 @@ class InMemoryReconciliationResultRepository(_ClosableRepository):
     def current(self, key: MatchKey) -> StoredReconciliationResult | None:
         self._require_open()
         return next((result for result in reversed(self.records) if result.key == key), None)
+
+    def find_by_id(self, result_id: UUID) -> StoredReconciliationResult | None:
+        self._require_open()
+        return next((result for result in self.records if result.result_id == result_id), None)
 
     def list_all(self) -> tuple[StoredReconciliationResult, ...]:
         self._require_open()

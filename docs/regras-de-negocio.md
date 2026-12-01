@@ -177,6 +177,7 @@ O primeiro status cujas condições forem satisfeitas é o resultado.
 ### RN-23 — Reprocessamento da conciliação
 - Executar a conciliação novamente para a mesma `data_referencia` sem novos dados não altera resultados finalizados nem gera eventos de auditoria de transição.
 - Itens ainda `PENDENTE` podem transitar normalmente quando houver novos dados ou a janela expirar.
+- Um `PENDENTE` aberto por estorno (RN-30) é reclassificado pela execução seguinte com os dados atuais, como qualquer `PENDENTE`; sem dados novos, volta ao mesmo status, com novo resultado e evento `TRANSICAO_AUTOMATICA` (o primeiro item não se aplica: o estorno abriu um novo ciclo).
 
 ---
 

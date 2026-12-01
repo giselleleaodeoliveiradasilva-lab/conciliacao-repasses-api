@@ -17,3 +17,17 @@ def require_plain_date(name: str, value: object, error: type[DomainError]) -> No
     # `type(...) is date` because `datetime` is a subclass of `date`.
     if type(value) is not date:
         raise error(f"{name} must be a date, got {type(value).__name__}")
+
+
+def require_storable_text(name: str, value: str, error: type[DomainError]) -> None:
+    """Raise `error` if `value` holds NUL or is not encodable in UTF-8 (RN-33, RN-41).
+
+    NUL cannot be stored in a PostgreSQL text column and a lone surrogate has no UTF-8 form:
+    either would break the round trip of the text to the database and back.
+    """
+    if "\x00" in value:
+        raise error(f"{name} must not contain NUL (U+0000)")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as cause:
+        raise error(f"{name} must be encodable in UTF-8") from cause

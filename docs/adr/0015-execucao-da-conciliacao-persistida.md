@@ -219,3 +219,17 @@ agregado; §1, "Ainda sem endpoint" no Contexto e "Retorno") e a exposição de
 caso", e Consequências, "o 7b2 decide como expor"). A correção da chave sinalizada continua
 para o 7c. A pendência de `ListAuditEvents` com linha ilegível (Consequências: `list_all` ainda
 lança) segue registrada no ADR-0016, onde `GET /audit-events` responde `500` nesse caso.
+
+## Nota (incremento 7c1, acréscimo — a decisão acima não muda)
+- **Pergunta em aberto 1 decidida pela usuária como (a):** a execução com data de referência
+  anterior à de uma já feita continua permitida, como hoje. Sem mudança de código; registrada no
+  [ADR-0017](0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md).
+- **Pergunta em aberto 2 resolvida no ADR-0017 (D9):** o `PENDENTE` aberto por estorno é
+  reclassificado pela execução seguinte com os dados atuais, como qualquer `PENDENTE` (o `_apply`
+  não mudou); sem dados novos, volta ao mesmo status, com novo resultado e evento
+  `TRANSICAO_AUTOMATICA` (o primeiro item da RN-23 não se aplica: o estorno abriu um novo ciclo).
+  A RN-23 ganhou um item que explicita essa exceção.
+- As ações manuais do 7c1 tomam os dois locks, na ordem execução (`RECONRUN`) → cadeia
+  (`AUDITCHN`), como previsto no §2. `RunReconciliation` passou a consultar a tabela de
+  transições do domínio (`require_allowed_transition`) antes de gravar a transição
+  `PENDENTE` → finalizado, sem mudança de comportamento.
