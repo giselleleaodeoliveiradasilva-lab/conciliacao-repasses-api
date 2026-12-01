@@ -28,7 +28,7 @@ class SettlementIn(BaseModel):
 ### Rotas
 - Rotas são finas: validam, chamam **um** caso de uso, mapeiam a resposta. Nenhuma regra de negócio na rota.
 - Endpoints `def` (síncronos — ADR-0006).
-- Endpoints de escrita aceitam `Idempotency-Key` (RN-22): mesma chave + mesmo corpo → mesma resposta; corpo diferente → `409`.
+- Os endpoints de escrita listados na RN-22 (hoje `POST /batches` e `POST /contracts`) aceitam `Idempotency-Key`: mesma chave + mesmo corpo → mesma resposta; corpo diferente → `409`. `POST /reconciliations` não aceita (o cabeçalho é ignorado): o reprocessamento já é seguro pela RN-23 (ADR-0016).
 
 ### Erros (RN-42)
 - Respostas de erro no formato **RFC 9457** (`application/problem+json`): `type`, `title`, `status`, `detail`, `instance`.

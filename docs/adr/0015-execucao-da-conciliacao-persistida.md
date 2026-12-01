@@ -209,3 +209,13 @@ pendências aceitas para o 7b.
 - O que precisa ser verdade para revisitarmos esta decisão: volume que torne a serialização das
   execuções um gargalo; um escritor concorrente de resultados (7c) que exija repetir a execução;
   ou uma regra que peça registrar a divergência entre o finalizado e o motor.
+
+## Nota (incremento 7b2, acréscimo — a decisão acima não muda)
+O [ADR-0016](0016-borda-http-da-conciliacao-e-da-auditoria.md) decide o que este ADR deixou para
+o 7b2: o formato HTTP da execução (`POST /reconciliations`, uma entrada por chave, sem resumo
+agregado; §1, "Ainda sem endpoint" no Contexto e "Retorno") e a exposição de
+`FINALIZED_DIFFERS_FROM_ENGINE`, que aparece no campo `outcome` da resposta do
+`POST /reconciliations` (Alternativas, "a sinalização no retorno permite que o 7b2/7c mostrem o
+caso", e Consequências, "o 7b2 decide como expor"). A correção da chave sinalizada continua
+para o 7c. A pendência de `ListAuditEvents` com linha ilegível (Consequências: `list_all` ainda
+lança) segue registrada no ADR-0016, onde `GET /audit-events` responde `500` nesse caso.

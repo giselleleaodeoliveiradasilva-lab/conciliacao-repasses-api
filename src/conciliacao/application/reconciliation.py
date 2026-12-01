@@ -1,5 +1,6 @@
 """Use case `RunReconciliation`: persist the engine result of every key (RN-13 to RN-17,
-RN-23, RN-30 to RN-33, RN-40; ADR-0015).
+RN-23, RN-30 to RN-33, RN-40; ADR-0015); and `ListReconciliationResults`, which reads the
+current result of every key (RN-16, RN-30; ADR-0016).
 
 The engine (`reconcile`) is pure and knows nothing about stored results nor audit. This use
 case compares its result for each key with the current stored result of the key and writes
@@ -190,3 +191,25 @@ class RunReconciliation:
                 correlation_id=correlation_id,
             ),
         )
+
+
+class ListReconciliationResults:
+    """Use case: read the current result of every key, without filters (RN-16, RN-30)."""
+
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    def execute(self) -> tuple[StoredReconciliationResult, ...]:
+        """Return the current (most recent) stored result of each key, in key order.
+
+        The older results of a key stay stored (RN-30) but are not returned. They are told
+        apart from `ReconciliationResultRepository.list_all`, in insertion order: the last
+        result of a key there is its current one, the same that
+        `ReconciliationResultRepository.current` returns.
+        """
+        with self._uow as uow:
+            history = uow.reconciliation_results.list_all()
+        current: dict[MatchKey, StoredReconciliationResult] = {}
+        for result in history:
+            current[result.key] = result  # a later result of the key replaces the earlier
+        return tuple(current[key] for key in sorted(current))

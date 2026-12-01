@@ -93,7 +93,8 @@ As migrações não têm `downgrade`: reverter destruiria registros financeiros 
 As tabelas `reconciliation_results` e `audit_events` são append-only (RN-32): um trigger recusa
 `UPDATE`, `DELETE` e `TRUNCATE`. A integridade da trilha de auditoria é verificada pelo caso de uso
 `VerifyAuditChain`, que recalcula o hash encadeado de todos os eventos (RN-33,
-[ADR-0014](docs/adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md)).
+[ADR-0014](docs/adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md)), exposto em
+`GET /audit-events/verification`.
 
 ### Layout dos arquivos CSV de lote
 
@@ -255,6 +256,97 @@ curl -i -X POST "http://127.0.0.1:8000/contracts" \
   reenviar o mesmo contrato sem chave grava um contrato duplicado (a conciliação da vigência repetida
   fica `PENDENTE` por contrato ambíguo, RN-06). Para contratos, envie sempre uma `Idempotency-Key`.
 
+#### Conciliação e auditoria
+
+Executar a conciliação para uma data de referência (`POST /reconciliations`): corpo JSON com
+`Content-Type: application/json`, só com `reference_date` no formato `AAAA-MM-DD`, sem parâmetros
+de query. A resposta tem uma entrada por chave `(source, transaction_id)`, em ordem de chave, com o
+status vigente depois da execução e o que a execução fez com a chave (`outcome`):
+
+```bash
+curl -i -X POST "http://127.0.0.1:8000/reconciliations" \
+  -H "Content-Type: application/json" \
+  -d '{"reference_date": "2026-03-13"}'
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+x-correlation-id: 2c7d9e14-8a3b-4f61-9d0e-5b6a7c8d9e0f
+
+[{"source":"ACQUIRER_A","transaction_id":"TX-1001","status":"CONCILIADO","outcome":"CREATED"},{"source":"ACQUIRER_A","transaction_id":"TX-1002","status":"PENDENTE","outcome":"CREATED"}]
+```
+
+| `outcome` | Significado |
+|---|---|
+| `CREATED` | primeiro resultado da chave gravado |
+| `TRANSITIONED` | o vigente era `PENDENTE` e passou a finalizado |
+| `UNCHANGED` | nada foi gravado (reprocessamento sem dados novos, RN-23) |
+| `FINALIZED_DIFFERS_FROM_ENGINE` | o vigente é finalizado e foi mantido (RN-30), mas o motor agora classifica a chave de outro jeito; a correção é manual |
+
+| Situação (`POST /reconciliations`) | Status |
+|---|---|
+| Execução concluída (inclusive sem nada a gravar ou sem registros: `[]`) | `200` |
+| Outra transação gravou um resultado durante a execução; nada foi gravado, pode repetir | `409` |
+| Corpo acima de 64 KiB | `413` |
+| `Content-Type` diferente de `application/json` | `415` |
+| JSON inválido, chave repetida, campo desconhecido, `reference_date` ausente, nula, fora de `AAAA-MM-DD` ou inexistente, qualquer parâmetro de query | `422` |
+
+A rota **não** usa `Idempotency-Key` (RN-22 vale só para `/batches` e `/contracts`): o cabeçalho é
+ignorado. Repetir a mesma execução é seguro: sem dados novos, nada é gravado (RN-23). Os eventos de
+auditoria gerados guardam o `X-Correlation-ID` da requisição.
+
+Ler o resultado **vigente** de cada chave (`GET /reconciliation-results`), em ordem de chave; os
+resultados anteriores continuam guardados, mas não são listados:
+
+```bash
+curl -i "http://127.0.0.1:8000/reconciliation-results"
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+
+[{"result_id":"5d0e6f7a-8b9c-4d1e-a2f3-b4c5d6e7f809","source":"ACQUIRER_A","transaction_id":"TX-1001","status":"CONCILIADO","discrepancies":[],"reference_date":"2026-03-13","previous_result_id":null}]
+```
+
+Ler a trilha de auditoria (`GET /audit-events`), em ordem de inserção, com todos os campos do
+evento; `occurred_at` vai em UTC no formato do JSON canônico do hash (RN-33):
+
+```bash
+curl -i "http://127.0.0.1:8000/audit-events"
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+
+[{"event_id":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","event_type":"TRANSICAO_AUTOMATICA","entity_type":"RESULTADO_CONCILIACAO","entity_id":"5d0e6f7a-8b9c-4d1e-a2f3-b4c5d6e7f809","previous_state":null,"new_state":"CONCILIADO","reason":null,"author":"sistema","occurred_at":"2026-11-30T12:34:56.123456Z","correlation_id":"2c7d9e14-8a3b-4f61-9d0e-5b6a7c8d9e0f","previous_hash":"0000000000000000000000000000000000000000000000000000000000000000","hash":"<sha-256 do evento>"}]
+```
+
+Verificar a cadeia de hash (`GET /audit-events/verification`). A resposta é sempre `200`, porque é
+um relatório; com a cadeia quebrada, ela aponta o primeiro evento inconsistente, a posição (a partir
+de 1) e o motivo (`INVALID_GENESIS`, `PREVIOUS_HASH_MISMATCH`, `HASH_MISMATCH` ou
+`INVALID_CONTENT`):
+
+```bash
+curl -i "http://127.0.0.1:8000/audit-events/verification"
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+
+{"intact":true,"event_id":null,"position":null,"issue":null}
+```
+
+```json
+{"intact":false,"event_id":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","position":1,"issue":"HASH_MISMATCH"}
+```
+
+As três leituras não aceitam parâmetros de query (`422`) e não têm paginação
+([ADR-0016](docs/adr/0016-borda-http-da-conciliacao-e-da-auditoria.md)).
+
 ## Roadmap
 
 - [x] 1. Regras de negócio, arquitetura, ADRs, skills e agentes
@@ -263,5 +355,5 @@ curl -i -X POST "http://127.0.0.1:8000/contracts" \
 - [x] 4. Persistência e migrações
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
-- [ ] 7. Auditoria com hash encadeado e estorno/ajuste (7a — entregue: resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia, ainda sem endpoints; 7b1 — entregue: caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação, ainda sem endpoint; 7b2 e 7c pendentes)
+- [ ] 7. Auditoria com hash encadeado e estorno/ajuste (7a — entregue: resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — entregue: caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — entregue: rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c pendente: ajuste, resolução e estorno manuais)
 - [ ] 8. Docker, CI e exemplos de uso

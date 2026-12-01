@@ -5,6 +5,16 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 ## [Não lançado]
 
 ### Adicionado
+- Incremento 7b2 — borda HTTP da conciliação e da auditoria (RN-16, RN-23, RN-30 a RN-33, RN-40 a RN-42; ADR-0016 `Aceito`). Motor, regras de transição, portas e repositórios sem mudança.
+  - `POST /reconciliations`: corpo JSON `{"reference_date": "AAAA-MM-DD"}` lido como o de `POST /contracts` (até 64 KiB em streaming → `413`; `415`; chave repetida, campo desconhecido, data ausente, nula, fora do formato ou inexistente, parâmetro de query → `422`, sem eco). Chama `RunReconciliation` com o `X-Correlation-ID` da requisição, que fica nos eventos. Responde `200` com `[{source, transaction_id, status, outcome}]`, uma entrada por chave em ordem de chave, sem resumo agregado. Sem `Idempotency-Key`: o cabeçalho é ignorado, como em `GET /contracts`, e o reprocessamento é seguro pela RN-23. `StaleReconciliationResultError` → `409` RFC 9457 com texto fixo.
+  - `GET /reconciliation-results`: novo caso de uso `ListReconciliationResults`, só o resultado vigente de cada chave (o último de `list_all`), em ordem de chave, com todos os campos do resultado.
+  - `GET /audit-events`: todos os campos do `AuditEvent`, em ordem de inserção; `occurred_at` em ISO 8601 UTC com microssegundos e `Z`, o formato do JSON canônico do hash.
+  - `GET /audit-events/verification`: `{intact, event_id, position, issue}`, `200` também com a cadeia quebrada.
+  - As três leituras recusam parâmetros de query (`422`) e não paginam.
+  - `Wiring` com `SystemClock` e `Uuid4Generator` (dependências `get_clock` e `get_id_generator`, trocadas por fakes nos testes).
+  - Testes: rotas com fakes (validação do corpo, ordem `415` → `413` → `422`, `409`, formato das respostas, `correlation_id` repassado, `Idempotency-Key` ignorada, os quatro motivos da verificação) e ponta a ponta no PostgreSQL (`POST` seguido dos três `GET`, reprocessamento sem gravação, adulteração apontada pela verificação como `HASH_MISMATCH` e `INVALID_CONTENT`). O `hash` de cada item de `GET /audit-events` é recalculado só com os campos da resposta (RN-33), e os dois `500` genéricos pendentes ficam fixados em teste: `DateOutOfRangeError` no `POST /reconciliations` (basta um lançamento interno com `transaction_date` 9999-12-30 e contrato D+2) e `GET /audit-events` com linha ilegível (pendências P1 e P2 do ADR-0016).
+  - README com exemplos `curl` das quatro rotas; arquitetura e glossário atualizados.
+
 - Incremento 7b1 — caso de uso `RunReconciliation` (aplicação), sem endpoint, com o motor de conciliação intacto (RN-16, RN-17, RN-23, RN-30 a RN-33, RN-40; ADR-0015 `Aceito`). Recebe `reference_date` (`date` puro; `datetime` e outros tipos → novo erro `InvalidReferenceDateError`) e `correlation_id` e, numa única UnitOfWork: toma o lock de execução antes de qualquer leitura, chama `reconcile` com `CalendarDaysCalendar`, compara o resultado de cada chave (em ordem de chave) com o vigente e faz um único commit; qualquer erro desfaz tudo.
   - Chave sem resultado: grava o primeiro; finalizado gera `TRANSICAO_AUTOMATICA` com `previous_state` nulo, `PENDENTE` não gera evento.
   - Vigente `PENDENTE` e motor finalizado: grava o resultado novo apontando o vigente e gera o evento de `PENDENTE`. `PENDENTE` que continua `PENDENTE` não grava nada.

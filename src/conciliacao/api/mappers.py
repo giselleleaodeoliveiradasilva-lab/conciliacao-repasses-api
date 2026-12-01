@@ -1,21 +1,31 @@
 """Explicit mapping between API schemas and domain/application types (skill §1)."""
 
 from dataclasses import replace
+from datetime import UTC, date
 from decimal import ROUND_HALF_EVEN, Context, Decimal, Inexact, InvalidOperation
 
 from conciliacao.api.schemas import (
+    AuditChainVerificationResponse,
+    AuditEventResponse,
     BatchIssueOut,
     BatchTypeName,
     ContractIn,
     ContractResponse,
     ImportBatchResponse,
+    ReconciledKeyResponse,
+    ReconciliationIn,
+    ReconciliationResultResponse,
 )
+from conciliacao.application.audit import AuditChainVerification
 from conciliacao.application.import_batch import ImportBatchResult
+from conciliacao.application.reconciliation import ReconciledKey
+from conciliacao.domain.audit import AuditEvent
 from conciliacao.domain.batch import BatchType
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.errors import BatchValidationIssue
 from conciliacao.domain.input_formats import parse_amount, parse_fee_rate, parse_iso_date
 from conciliacao.domain.money import Money
+from conciliacao.domain.stored_result import StoredReconciliationResult
 
 _BATCH_TYPES: dict[BatchTypeName, BatchType] = {
     "settlements": BatchType.SETTLEMENTS,
@@ -111,4 +121,74 @@ def to_contract_response(contract: Contract) -> ContractResponse:
         date_tolerance_days=contract.date_tolerance_days,
         valid_from=contract.valid_from,
         valid_until=contract.valid_until,
+    )
+
+
+def to_reference_date(body: ReconciliationIn) -> date:
+    """Business date of a validated ``POST /reconciliations`` body (RN-40).
+
+    Rebuilt from the text by the parser the schema already applied, so it is a plain `date`.
+    """
+    return parse_iso_date(body.reference_date)
+
+
+def to_reconciled_key_response(reconciled: ReconciledKey) -> ReconciledKeyResponse:
+    """One item of the answer of ``POST /reconciliations`` (ADR-0016)."""
+    return ReconciledKeyResponse(
+        source=reconciled.key.source,
+        transaction_id=reconciled.key.transaction_id,
+        status=reconciled.status,
+        outcome=reconciled.outcome,
+    )
+
+
+def to_reconciliation_result_response(
+    result: StoredReconciliationResult,
+) -> ReconciliationResultResponse:
+    """One item of ``GET /reconciliation-results``, with every field of the result."""
+    return ReconciliationResultResponse(
+        result_id=result.result_id,
+        source=result.key.source,
+        transaction_id=result.key.transaction_id,
+        status=result.status,
+        discrepancies=list(result.discrepancies),
+        reference_date=result.reference_date,
+        previous_result_id=result.previous_result_id,
+    )
+
+
+def _utc_instant_text(event: AuditEvent) -> str:
+    # The format of the canonical JSON (RN-33): `isoformat` always writes 4 year digits and,
+    # with ``timespec="microseconds"``, always 6 fraction digits.
+    instant = event.occurred_at.astimezone(UTC).replace(tzinfo=None)
+    return instant.isoformat(timespec="microseconds") + "Z"
+
+
+def to_audit_event_response(event: AuditEvent) -> AuditEventResponse:
+    """One item of ``GET /audit-events``, with every field of the event (RN-31, RN-33)."""
+    return AuditEventResponse(
+        event_id=event.event_id,
+        event_type=event.event_type,
+        entity_type=event.entity_type,
+        entity_id=event.entity_id,
+        previous_state=event.previous_state,
+        new_state=event.new_state,
+        reason=event.reason,
+        author=event.author,
+        occurred_at=_utc_instant_text(event),
+        correlation_id=event.correlation_id,
+        previous_hash=event.previous_hash,
+        hash=event.hash,
+    )
+
+
+def to_audit_chain_verification_response(
+    verification: AuditChainVerification,
+) -> AuditChainVerificationResponse:
+    """Answer of ``GET /audit-events/verification`` (RN-33)."""
+    return AuditChainVerificationResponse(
+        intact=verification.intact,
+        event_id=verification.event_id,
+        position=verification.position,
+        issue=verification.issue,
     )

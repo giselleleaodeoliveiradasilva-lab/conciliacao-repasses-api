@@ -1,10 +1,12 @@
-"""FastAPI dependencies: unit of work per request, batch parser, the request bodies (CSV and
-JSON, read in streaming up to a size limit), the JSON media type, the query parameter
-checks (RN-41) and the ``Idempotency-Key`` header (RN-22).
+"""FastAPI dependencies: unit of work per request, batch parser, clock and identifier
+generator (RN-16), the request bodies (CSV and JSON, read in streaming up to a size limit),
+the JSON media type, the query parameter checks (RN-41) and the ``Idempotency-Key`` header
+(RN-22).
 
 The concrete implementations come from the composition root (`conciliacao.api.app`), which
 stores them in `Wiring`; this module does not import the infrastructure. Tests replace
-`get_unit_of_work` or `get_batch_parser` through ``app.dependency_overrides``.
+`get_unit_of_work`, `get_batch_parser`, `get_clock` or `get_id_generator` through
+``app.dependency_overrides``.
 """
 
 import json
@@ -19,7 +21,7 @@ from pydantic import BaseModel, ValidationError
 
 from conciliacao.api.errors import PayloadTooLargeError, UnsupportedMediaTypeError
 from conciliacao.application.idempotency import is_valid_idempotency_key
-from conciliacao.application.ports import UnitOfWork
+from conciliacao.application.ports import Clock, IdGenerator, UnitOfWork
 from conciliacao.domain.batch import BatchType, ParsedBatch
 
 _CSV_MEDIA_TYPE = "text/csv"
@@ -47,11 +49,15 @@ class Wiring:
         parse_batch: Batch file parser.
         max_body_bytes: Maximum size of a batch file body (RN-41); bodies above it are cut
             while being read.
+        clock: Source of the current instant of the audit events (RN-16, RN-40).
+        ids: Source of the identifiers of results and events (RN-16).
     """
 
     unit_of_work_factory: Callable[[], UnitOfWork]
     parse_batch: BatchParser
     max_body_bytes: int
+    clock: Clock
+    ids: IdGenerator
 
 
 def _wiring(request: Request) -> Wiring:
@@ -66,6 +72,16 @@ def get_unit_of_work(request: Request) -> UnitOfWork:
 def get_batch_parser(request: Request) -> BatchParser:
     """The batch file parser of the app."""
     return _wiring(request).parse_batch
+
+
+def get_clock(request: Request) -> Clock:
+    """The clock of the app (the only source of the instant, RN-16)."""
+    return _wiring(request).clock
+
+
+def get_id_generator(request: Request) -> IdGenerator:
+    """The identifier generator of the app."""
+    return _wiring(request).ids
 
 
 def normalized_media_type(content_type: str | None) -> str:

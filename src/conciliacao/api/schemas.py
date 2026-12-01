@@ -7,6 +7,7 @@ models: `conciliacao.api.mappers` converts them explicitly.
 from collections.abc import Callable
 from datetime import date
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -18,6 +19,9 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from conciliacao.application.audit import AuditChainIssue
+from conciliacao.application.reconciliation import KeyOutcome
+from conciliacao.domain.audit import AuditEntityType, AuditEventType
 from conciliacao.domain.entities import MAX_IDENTIFIER_LENGTH
 from conciliacao.domain.input_formats import (
     InvalidInputFormatError,
@@ -26,6 +30,7 @@ from conciliacao.domain.input_formats import (
     parse_iso_date,
     source_problems,
 )
+from conciliacao.domain.reconciliation import DiscrepancyType, ReconciliationStatus
 
 type BatchTypeName = Literal["settlements", "ledger_entries"]
 """Batch type as written in the API, in lowercase (domain: `BatchType`)."""
@@ -213,6 +218,18 @@ class ContractIn(BaseModel):
         return value
 
 
+class ReconciliationIn(BaseModel):
+    """Body of ``POST /reconciliations`` (RN-40, RN-41).
+
+    `reference_date` is required, as a strict ``YYYY-MM-DD`` string of an existing date;
+    anything else (``null``, a number, a date with time or zone) is a 422.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    reference_date: IsoDateText
+
+
 class ContractResponse(BaseModel):
     """A stored contract, in the same format for ``POST`` and ``GET /contracts``.
 
@@ -232,3 +249,84 @@ class ContractResponse(BaseModel):
     date_tolerance_days: int
     valid_from: date
     valid_until: date | None
+
+
+# ---------------------------------------------------------------- reconciliation and audit
+# Status, outcome and event values travel as the enum values (statuses in Portuguese).
+
+
+class ReconciledKeyResponse(BaseModel):
+    """Outcome of ``POST /reconciliations`` for one key (RN-23, RN-30; ADR-0016).
+
+    `status` is the status of the current stored result after the run; `outcome` says what
+    the run did with the key (`KeyOutcome`).
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    source: str
+    transaction_id: str
+    status: ReconciliationStatus
+    outcome: KeyOutcome
+
+
+class ReconciliationResultResponse(BaseModel):
+    """The current stored result of one key (RN-12, RN-30; ADR-0016).
+
+    `discrepancies` keeps the fixed order of `DiscrepancyType` (may be empty);
+    `previous_result_id` is ``null`` for the first result of the key.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    result_id: UUID
+    source: str
+    transaction_id: str
+    status: ReconciliationStatus
+    discrepancies: list[DiscrepancyType]
+    reference_date: date
+    previous_result_id: UUID | None
+
+
+class AuditEventResponse(BaseModel):
+    """One event of the audit trail, with every field it stores (RN-31, RN-33; ADR-0016).
+
+    `occurred_at` is written as in the canonical JSON of the hash (RN-33): ISO 8601 in UTC,
+    with microseconds and ``Z``, so a client can recompute `hash` from these fields.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    event_id: UUID
+    event_type: AuditEventType
+    entity_type: AuditEntityType
+    entity_id: UUID
+    previous_state: ReconciliationStatus | None
+    new_state: ReconciliationStatus
+    reason: str | None
+    author: str
+    occurred_at: Annotated[
+        str,
+        Field(
+            description="Instante em UTC, ISO 8601 com microssegundos e Z (RN-33, RN-40).",
+            examples=["2026-11-30T12:34:56.123456Z"],
+        ),
+    ]
+    correlation_id: UUID
+    previous_hash: str
+    hash: str
+
+
+class AuditChainVerificationResponse(BaseModel):
+    """Report of the chain verification (RN-33; ADR-0016).
+
+    Intact (also for an empty chain): ``intact`` true and the other fields ``null``.
+    Otherwise the first inconsistent event, its 1-based position and the reason.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    intact: bool
+    event_id: UUID | None
+    position: int | None
+    issue: AuditChainIssue | None

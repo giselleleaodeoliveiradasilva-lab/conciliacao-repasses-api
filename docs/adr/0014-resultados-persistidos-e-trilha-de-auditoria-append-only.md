@@ -235,3 +235,8 @@ resolve as perguntas em aberto 3 e 4 e as duas pendências aceitas para o 7b, e 
 parte à pergunta 1. A pergunta 2 continua para o 7c. Também trata a corrida citada no §1
 ("repetir ou serializar execuções"): as execuções são serializadas por um advisory lock próprio
 (`RECONCILIATION_RUN_LOCK_KEY`, `RECONRUN`), sempre tomado antes do lock da cadeia.
+
+## Nota (incremento 7b2, acréscimo — a decisão acima não muda)
+`ListAuditEvents` e `VerifyAuditChain` ganharam as rotas `GET /audit-events` e
+`GET /audit-events/verification` no 7b2
+([ADR-0016](0016-borda-http-da-conciliacao-e-da-auditoria.md)).

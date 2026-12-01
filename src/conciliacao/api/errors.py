@@ -12,6 +12,7 @@ status says it all), ``title`` (the HTTP status phrase), ``status``, ``detail`` 
 | `InvalidContractError`, `InvalidFeeRateError` | 422 |
 | `CurrencyMismatchError`, `InvalidCurrencyError` | 422 |
 | `ConflictingRecordError`, `IdempotencyKeyReusedError` | 409 |
+| `StaleReconciliationResultError` | 409 |
 | `PayloadTooLargeError` | 413 |
 | `UnsupportedMediaTypeError` | 415 |
 | other HTTP errors of the framework (unknown route, method) | their status |
@@ -19,8 +20,8 @@ status says it all), ``title`` (the HTTP status phrase), ``status``, ``detail`` 
 
 Details are fixed texts or issue messages, which never echo the batch content nor the values
 of a JSON body (names of keys and query parameters are shown cut and escaped): the messages
-of `ConflictingRecordError`, `InvalidBatchError` and of the contract errors may quote record
-keys or values, so they are neither returned nor logged.
+of `ConflictingRecordError`, `InvalidBatchError`, `StaleReconciliationResultError` and of the
+contract errors may quote record keys or values, so they are neither returned nor logged.
 """
 
 from collections.abc import Callable
@@ -46,6 +47,7 @@ from conciliacao.domain.errors import (
     InvalidContractError,
     InvalidCurrencyError,
     InvalidFeeRateError,
+    StaleReconciliationResultError,
 )
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -145,6 +147,15 @@ def _idempotency_key_reused(request: Request, error: Exception) -> Response:
     return _rejected(request, 409, error, detail)
 
 
+def _stale_reconciliation_result(request: Request, error: Exception) -> Response:
+    # Fixed text: the message quotes the key (ADR-0016). The run was rolled back whole.
+    detail = (
+        "another transaction stored a reconciliation result meanwhile; nothing was stored "
+        "and the run can be repeated"
+    )
+    return _rejected(request, 409, error, detail)
+
+
 def _invalid_contract(request: Request, error: Exception) -> Response:
     return _rejected(request, 422, error, "the contract is invalid; nothing was stored")
 
@@ -227,6 +238,7 @@ _HANDLERS: dict[type[Exception], Callable[[Request, Exception], Response]] = {
     InvalidBatchError: _invalid_batch,
     ConflictingRecordError: conflicting_record_response,
     IdempotencyKeyReusedError: _idempotency_key_reused,
+    StaleReconciliationResultError: _stale_reconciliation_result,
     # The more specific InvalidFeeRateError is listed too: Starlette picks by the MRO.
     InvalidContractError: _invalid_contract,
     InvalidFeeRateError: _invalid_fee_rate,
