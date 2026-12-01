@@ -8,13 +8,18 @@ from tests.contracts.unit_of_work_contract import (
     AuditEventContract,
     IdempotencyContract,
     ReconciliationResultContract,
+    ReconciliationRunLockContract,
     UnitOfWorkContract,
 )
 from tests.fakes.unit_of_work import FakeUnitOfWork
 
 
 class TestFakeUnitOfWork(
-    UnitOfWorkContract, IdempotencyContract, ReconciliationResultContract, AuditEventContract
+    UnitOfWorkContract,
+    IdempotencyContract,
+    ReconciliationResultContract,
+    AuditEventContract,
+    ReconciliationRunLockContract,
 ):
     @pytest.fixture
     def uow(self) -> UnitOfWork:

@@ -5,7 +5,8 @@ fresh, empty `UnitOfWork`. The same object is entered several times: each ``with
 one transaction, and what one block commits must be visible to the next ones.
 
 Rules: RN-30 (linear, append-only history of results per key), RN-31 to RN-33 (audit
-events: insertion and reading only, insertion order, lossless round trip), RN-21
+events: insertion and reading only, insertion order, lossless round trip), RN-23 (the run
+lock of the reconciliation: acquired inside the transaction, reentrant, no data), RN-21
 (uniqueness by business key: identical record is a no-op, different content raises
 `ConflictingRecordError`, nothing is overwritten, a batch is atomic), RN-16
 (deterministic read order: insertion order), RN-20 (one batch per content hash; a second
@@ -30,6 +31,7 @@ from conciliacao.application.ports import (
     IdempotencyRecord,
     LedgerEntryRepository,
     ReconciliationResultRepository,
+    ReconciliationRunLock,
     SettlementRepository,
     StoredResponse,
     UnitOfWork,
@@ -1187,6 +1189,10 @@ def _list_events_via(uow: UnitOfWork) -> None:
     uow.audit_events.list_all()
 
 
+def _list_events_for_verification_via(uow: UnitOfWork) -> None:
+    uow.audit_events.list_for_verification()
+
+
 def _events_of(uow: UnitOfWork) -> AuditEventRepository:
     return uow.audit_events
 
@@ -1197,6 +1203,10 @@ def _add_event_in(repository: object) -> None:
 
 def _last_event_in(repository: object) -> None:
     cast(AuditEventRepository, repository).last_for_append()
+
+
+def _list_events_for_verification_in(repository: object) -> None:
+    cast(AuditEventRepository, repository).list_for_verification()
 
 
 def _add_event_in_a_savepoint_then_abort(uow: UnitOfWork) -> None:
@@ -1212,6 +1222,10 @@ def _public_data_methods(repository: object) -> set[str]:
         for name in dir(repository)
         if not name.startswith("_") and callable(getattr(repository, name))
     } - {"close"}
+
+
+def _run_lock_of(uow: UnitOfWork) -> ReconciliationRunLock:
+    return uow.reconciliation_run_lock
 
 
 class AuditEventContract:
@@ -1232,6 +1246,21 @@ class AuditEventContract:
         _commit_events(uow, _FIRST_EVENT, _SECOND_EVENT)
         # Assert: every field round-trips (UTC microseconds, nulls, Unicode reason)
         assert _stored_events(uow) == (_FIRST_EVENT, _SECOND_EVENT)
+
+    def test_rn33_events_for_verification_are_every_event_in_insertion_order(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Arrange
+        _commit_events(uow, _FIRST_EVENT, _SECOND_EVENT)
+        # Act / Assert: valid rows are read as the same events as `list_all`
+        with uow:
+            assert uow.audit_events.list_for_verification() == (_FIRST_EVENT, _SECOND_EVENT)
+            assert uow.audit_events.list_for_verification() == uow.audit_events.list_all()
+
+    def test_rn33_empty_trail_has_no_event_for_verification(self, uow: UnitOfWork) -> None:
+        # Act / Assert
+        with uow:
+            assert uow.audit_events.list_for_verification() == ()
 
     def test_rn33_last_event_is_the_most_recently_inserted(self, uow: UnitOfWork) -> None:
         # Arrange
@@ -1267,6 +1296,7 @@ class AuditEventContract:
             pytest.param(_add_event_via, id="add"),
             pytest.param(_last_event_via, id="last-for-append"),
             pytest.param(_list_events_via, id="list-all"),
+            pytest.param(_list_events_for_verification_via, id="list-for-verification"),
         ],
     )
     def test_rn32_events_are_unusable_outside_the_block(
@@ -1281,7 +1311,11 @@ class AuditEventContract:
 
     @pytest.mark.parametrize(
         "use",
-        [pytest.param(_add_event_in, id="add"), pytest.param(_last_event_in, id="last")],
+        [
+            pytest.param(_add_event_in, id="add"),
+            pytest.param(_last_event_in, id="last"),
+            pytest.param(_list_events_for_verification_in, id="list-for-verification"),
+        ],
     )
     def test_rn32_events_repository_kept_after_leaving_is_unusable(
         self, uow: UnitOfWork, use: Callable[[object], object]
@@ -1296,8 +1330,13 @@ class AuditEventContract:
     @pytest.mark.parametrize(
         ("repository_of", "methods"),
         [
-            pytest.param(_events_of, {"add", "last_for_append", "list_all"}, id="events"),
+            pytest.param(
+                _events_of,
+                {"add", "last_for_append", "list_all", "list_for_verification"},
+                id="events",
+            ),
             pytest.param(_results_of, {"add", "current", "list_all"}, id="results"),
+            pytest.param(_run_lock_of, {"acquire"}, id="run-lock"),
         ],
     )
     def test_rn32_append_only_implementations_expose_only_insert_and_read(
@@ -1311,3 +1350,61 @@ class AuditEventContract:
             public = _public_data_methods(repository_of(uow))
         # Assert
         assert public == methods
+
+
+# ---------------------------------------------------------------------- run lock (RN-23)
+
+
+def _acquire_run_lock_via(uow: UnitOfWork) -> None:
+    uow.reconciliation_run_lock.acquire()
+
+
+def _acquire_run_lock_in(repository: object) -> None:
+    cast(ReconciliationRunLock, repository).acquire()
+
+
+class ReconciliationRunLockContract:
+    """RN-23 behavior of `UnitOfWork.reconciliation_run_lock`: a lock without data.
+
+    Only what a single transaction can observe; the waiting of a concurrent run is tested
+    against PostgreSQL. Mixed into the same ``Test*`` classes as `UnitOfWorkContract`.
+    """
+
+    def test_rn23_run_lock_is_reentrant_inside_one_transaction_and_writes_nothing(
+        self, uow: UnitOfWork
+    ) -> None:
+        # Act: taken twice by the same transaction, which then goes on and commits
+        with uow:
+            uow.reconciliation_run_lock.acquire()
+            uow.reconciliation_run_lock.acquire()
+            uow.ledger_entries.add(_LEDGER_ENTRY)
+            uow.commit()
+        # Assert
+        assert _stored_ledger_entries(uow) == (_LEDGER_ENTRY,)
+        assert _stored_results(uow) == ()
+        assert _stored_events(uow) == ()
+
+    def test_rn23_run_lock_is_released_with_the_transaction(self, uow: UnitOfWork) -> None:
+        # Arrange
+        with uow:
+            uow.reconciliation_run_lock.acquire()
+        # Act / Assert: the next transaction takes it again without waiting
+        with uow:
+            uow.reconciliation_run_lock.acquire()
+            uow.commit()
+
+    def test_rn23_run_lock_is_unusable_outside_the_block(self, uow: UnitOfWork) -> None:
+        # Arrange
+        with uow:
+            pass
+        # Act / Assert
+        with pytest.raises(RuntimeError, match="outside its with block"):
+            _acquire_run_lock_via(uow)
+
+    def test_rn23_run_lock_kept_after_leaving_is_unusable(self, uow: UnitOfWork) -> None:
+        # Arrange
+        with uow:
+            lock = _run_lock_of(uow)
+        # Act / Assert
+        with pytest.raises(RuntimeError, match="outside its with block"):
+            _acquire_run_lock_in(lock)

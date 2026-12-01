@@ -114,6 +114,14 @@ class StaleReconciliationResultError(DomainError):
     """
 
 
+class InvalidReferenceDateError(DomainError):
+    """The reference date of a reconciliation run is not a plain `date` (RN-13, RN-40).
+
+    A `datetime` (a subclass of `date`) is rejected too: the reference date is a business
+    date, never an instant, and never taken from the system clock (RN-16).
+    """
+
+
 class InvalidAuditEventError(DomainError):
     """An audit event has an invalid field (RN-31, RN-33, RN-40).
 

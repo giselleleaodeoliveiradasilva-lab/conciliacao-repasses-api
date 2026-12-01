@@ -25,6 +25,7 @@ from conciliacao.application.ports import (
     IdempotencyKeyRepository,
     LedgerEntryRepository,
     ReconciliationResultRepository,
+    ReconciliationRunLock,
     SettlementRepository,
     UnitOfWork,
 )
@@ -201,6 +202,10 @@ class _PausingUnitOfWork:
     @property
     def audit_events(self) -> AuditEventRepository:
         return self._inner.audit_events
+
+    @property
+    def reconciliation_run_lock(self) -> ReconciliationRunLock:
+        return self._inner.reconciliation_run_lock
 
     def savepoint(self) -> AbstractContextManager[None]:
         return self._inner.savepoint()

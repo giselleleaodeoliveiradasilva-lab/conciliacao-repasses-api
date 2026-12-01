@@ -31,27 +31,41 @@ Reconciliation results and audit events (RN-30 to RN-34) are append-only: their
 repositories only insert and read, and a database trigger refuses ``UPDATE``, ``DELETE`` and
 ``TRUNCATE``. A new result is accepted only if it points to the current result of its key;
 under concurrency the constraints of the table (unique previous result, one first result per
-key) make the slower transaction fail instead of forking the history. Audit appends are
+key) make the slower transaction fail instead of forking the history; that failure, and only
+that one, is raised as `StaleReconciliationResultError` (ADR-0015). Audit appends are
 serialized by ``pg_advisory_xact_lock(AUDIT_CHAIN_LOCK_KEY)``, taken by `last_for_append`
-and held until the transaction ends (RN-33).
+and held until the transaction ends (RN-33). Reconciliation runs are serialized by
+``pg_advisory_xact_lock(RECONCILIATION_RUN_LOCK_KEY)`` (`SqlAlchemyReconciliationRunLock`),
+always taken before the chain lock (RN-23).
 
 Reads are ordered by the surrogate primary key (insertion order): deterministic and free of
 text collation (ADR-0008 item 1). The reconciliation engine sorts by key anyway (RN-16).
 """
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from psycopg.errors import UniqueViolation
+from sqlalchemy import DateTime, case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.inspection import inspect
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
-from conciliacao.application.ports import IdempotencyRecord, StoredResponse
+from conciliacao.application.ports import (
+    IdempotencyRecord,
+    StoredResponse,
+    UnreadableAuditEvent,
+)
 from conciliacao.domain.audit import AuditEvent
 from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
-from conciliacao.domain.errors import ConflictingRecordError, StaleReconciliationResultError
+from conciliacao.domain.errors import (
+    ConflictingRecordError,
+    InvalidAuditEventError,
+    StaleReconciliationResultError,
+)
 from conciliacao.domain.matching import MatchKey
 from conciliacao.domain.stored_result import StoredReconciliationResult
 from conciliacao.infrastructure.db.mappers import (
@@ -86,6 +100,29 @@ The 8 bytes of the ASCII text ``AUDITCHN`` read as a signed 64-bit integer
 (4707744067222718542). Constant and unique in the application: no other code may take an
 advisory lock with this key.
 """
+
+RECONCILIATION_RUN_LOCK_KEY = 0x5245434F4E52554E
+"""Key of the transaction-level advisory lock that serializes reconciliation runs (RN-23).
+
+The 8 bytes of the ASCII text ``RECONRUN`` read as a signed 64-bit integer
+(5928218492398622030). Constant and unique in the application: no other code may take an
+advisory lock with this key. Always taken before `AUDIT_CHAIN_LOCK_KEY` (ADR-0015).
+"""
+
+_LINEAR_HISTORY_CONSTRAINTS = frozenset(
+    {
+        "uq_reconciliation_results_first_result_per_key",
+        "uq_reconciliation_results_previous_result_id",
+    }
+)
+"""Unique constraints of ``reconciliation_results`` that keep each history linear (ADR-0014).
+
+Violated only when another transaction committed a result of the same key after this one
+read the current result: the stale-result case of RN-30.
+"""
+
+_FIRST_UTC_INSTANT = datetime.min.replace(tzinfo=UTC)
+_LAST_UTC_INSTANT = datetime.max.replace(tzinfo=UTC)
 
 type _BusinessKey = tuple[InstrumentedAttribute[str], InstrumentedAttribute[str]]
 
@@ -321,22 +358,33 @@ class SqlAlchemyReconciliationResultRepository(_SessionRepository):
 
         The current result is read first: `result` must point to it (or to nothing when the
         key has no result). Two concurrent transactions pointing to the same current result
-        cannot both commit: the second one fails on ``UNIQUE (previous_result_id)`` or on the
-        unique first result per key, as a database error (the history never forks).
+        cannot both commit: the second insert waits for the first transaction and, if it
+        commits, fails on ``UNIQUE (previous_result_id)`` or on the unique first result per
+        key (the history never forks). Only those two violations are translated; any other
+        integrity error (e.g. a repeated ``result_id`` or a CHECK) is raised as is.
 
         Raises:
             StaleReconciliationResultError: `result` does not point to the current result of
-                its key; nothing is written.
+                its key, or a concurrent transaction committed a newer one; nothing is
+                written (the database transaction is aborted and must be rolled back).
         """
         current = self.current(result.key)
         expected = None if current is None else current.result_id
+        key = (result.key.source, result.key.transaction_id)
         if result.previous_result_id != expected:
-            key = (result.key.source, result.key.transaction_id)
             raise StaleReconciliationResultError(
                 f"result of {key!r} must point to the current result of its key"
             )
         self._session.add(stored_result_to_model(result))
-        self._session.flush()
+        try:
+            self._session.flush()
+        except IntegrityError as error:
+            if not _violates_linear_history(error):
+                raise
+            raise StaleReconciliationResultError(
+                f"result of {key!r} must point to the current result of its key; a concurrent "
+                "transaction stored a newer one"
+            ) from error
 
     def current(self, key: MatchKey) -> StoredReconciliationResult | None:
         """Return the most recent result of `key` (highest surrogate key), or ``None``."""
@@ -357,6 +405,26 @@ class SqlAlchemyReconciliationResultRepository(_SessionRepository):
             select(ReconciliationResultModel).order_by(ReconciliationResultModel.id)
         )
         return tuple(stored_result_from_model(model) for model in models)
+
+
+def _violates_linear_history(error: IntegrityError) -> bool:
+    """Whether `error` is a unique violation of the linear history of a key (ADR-0015)."""
+    cause = error.orig
+    return (
+        isinstance(cause, UniqueViolation)
+        and cause.diag.constraint_name in _LINEAR_HISTORY_CONSTRAINTS
+    )
+
+
+class SqlAlchemyReconciliationRunLock(_SessionRepository):
+    """`ReconciliationRunLock` as a transaction-level advisory lock (RN-23, ADR-0015)."""
+
+    def acquire(self) -> None:
+        """``pg_advisory_xact_lock(RECONCILIATION_RUN_LOCK_KEY)``, held until the end.
+
+        Reentrant in the same transaction; any other transaction calling it waits.
+        """
+        self._session.execute(select(func.pg_advisory_xact_lock(RECONCILIATION_RUN_LOCK_KEY)))
 
 
 class SqlAlchemyAuditEventRepository(_SessionRepository):
@@ -384,3 +452,42 @@ class SqlAlchemyAuditEventRepository(_SessionRepository):
         """Return every event in insertion order, the chain order (RN-33)."""
         models = self._session.scalars(select(AuditEventModel).order_by(AuditEventModel.id))
         return tuple(audit_event_from_model(model) for model in models)
+
+    def list_for_verification(self) -> tuple[AuditEvent | UnreadableAuditEvent, ...]:
+        """Return every event in chain order; unreadable rows as `UnreadableAuditEvent`.
+
+        The instant is read in UTC as ``timestamp`` and only when Python can represent it
+        (years 1 to 9999 in UTC); otherwise (``'infinity'``, ``'-infinity'``, year 10000 or
+        later, before year 1) it is read as ``NULL``, so the driver never fails on the row
+        and the domain rejects it. Reading it in UTC also makes the result independent of
+        the session time zone. A row rejected by the domain (`InvalidAuditEventError`) is
+        returned as an `UnreadableAuditEvent` with its ``event_id`` (``uuid NOT NULL``).
+        """
+        instant = AuditEventModel.occurred_at
+        utc_instant = case(
+            (
+                instant.between(_FIRST_UTC_INSTANT, _LAST_UTC_INSTANT),
+                func.timezone("UTC", instant, type_=DateTime()),
+            ),
+            else_=None,
+        )
+        columns = [
+            column
+            for column in AuditEventModel.__table__.c
+            if column.key not in {"id", "occurred_at"}
+        ]
+        rows = self._session.execute(
+            select(*columns, utc_instant.label("occurred_at")).order_by(AuditEventModel.id)
+        )
+        return tuple(_event_or_unreadable(dict(row._mapping)) for row in rows)
+
+
+def _event_or_unreadable(values: dict[str, object]) -> AuditEvent | UnreadableAuditEvent:
+    """Rebuild the event of a row of `list_for_verification`, or mark it unreadable."""
+    naive_utc = values.pop("occurred_at")
+    occurred_at = naive_utc.replace(tzinfo=UTC) if isinstance(naive_utc, datetime) else None
+    model = AuditEventModel(**values, occurred_at=occurred_at)
+    try:
+        return audit_event_from_model(model)
+    except InvalidAuditEventError:
+        return UnreadableAuditEvent(model.event_id)

@@ -14,6 +14,7 @@ from conciliacao.infrastructure.db.repositories import (
     SqlAlchemyIdempotencyKeyRepository,
     SqlAlchemyLedgerEntryRepository,
     SqlAlchemyReconciliationResultRepository,
+    SqlAlchemyReconciliationRunLock,
     SqlAlchemySettlementRepository,
 )
 
@@ -30,6 +31,7 @@ class _Transaction:
         self.idempotency_keys = SqlAlchemyIdempotencyKeyRepository(session)
         self.reconciliation_results = SqlAlchemyReconciliationResultRepository(session)
         self.audit_events = SqlAlchemyAuditEventRepository(session)
+        self.reconciliation_run_lock = SqlAlchemyReconciliationRunLock(session)
 
     def close_repositories(self) -> None:
         """Make references to the repositories kept after the block fail fast."""
@@ -40,6 +42,7 @@ class _Transaction:
         self.idempotency_keys.close()
         self.reconciliation_results.close()
         self.audit_events.close()
+        self.reconciliation_run_lock.close()
 
 
 class SqlAlchemyUnitOfWork:
@@ -95,6 +98,11 @@ class SqlAlchemyUnitOfWork:
     def audit_events(self) -> SqlAlchemyAuditEventRepository:
         """Audit trail of the current transaction (RN-31 to RN-33)."""
         return self._require_transaction().audit_events
+
+    @property
+    def reconciliation_run_lock(self) -> SqlAlchemyReconciliationRunLock:
+        """Lock that serializes reconciliation runs, held until the transaction ends."""
+        return self._require_transaction().reconciliation_run_lock
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:

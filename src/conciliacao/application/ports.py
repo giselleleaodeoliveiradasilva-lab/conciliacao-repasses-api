@@ -193,14 +193,16 @@ class ReconciliationResultRepository(Protocol):
         `result.previous_result_id` must be the id of the current result of the key, or
         ``None`` when the key has no result yet. The previous result is kept unchanged.
 
-        Under concurrency, two transactions may both see the same current result; the
-        database implementation then fails the second one with an integrity error of the
-        driver (the history never forks). Translating it into
-        `StaleReconciliationResultError` is left to increment 7b (ADR-0014).
+        Under concurrency, two transactions may both see the same current result. The
+        database implementation then makes the second insert wait for the first transaction
+        and, if it commits, fails the second one on the linear-history constraints (the
+        history never forks); that failure is raised as `StaleReconciliationResultError`
+        too (ADR-0015). Other integrity errors are not translated.
 
         Raises:
             StaleReconciliationResultError: The previous result given is not the current
-                result of the key; nothing is stored.
+                result of the key, or a concurrent transaction committed a newer one; nothing
+                is stored and, in the database, the transaction can only be rolled back.
         """
         ...
 
@@ -210,6 +212,39 @@ class ReconciliationResultRepository(Protocol):
 
     def list_all(self) -> tuple[StoredReconciliationResult, ...]:
         """Return every stored result, in insertion order (deterministic, RN-16)."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class UnreadableAuditEvent:
+    """A stored audit event whose row cannot be rebuilt as an `AuditEvent` (RN-33).
+
+    Returned only by `AuditEventRepository.list_for_verification`, so that a tampered row
+    that passes the database checks but not the domain validation (e.g. an author made only
+    of U+00A0, or an instant that Python cannot represent, such as ``'infinity'``) is
+    pointed at by the chain verification instead of aborting it (ADR-0015).
+
+    Attributes:
+        event_id: The `event_id` of the row. In PostgreSQL the column is ``uuid NOT NULL``,
+            so the identifier itself is always readable.
+    """
+
+    event_id: UUID
+
+
+class ReconciliationRunLock(Protocol):
+    """Lock that serializes reconciliation runs (RN-23, ADR-0015).
+
+    It reads and writes no data. Taken at the start of the run transaction, before any
+    read, and held until the transaction ends.
+    """
+
+    def acquire(self) -> None:
+        """Wait until no other transaction holds the lock, then hold it until this ends.
+
+        Acquiring it again in the same transaction does not wait. The lock order is always
+        run lock, then audit chain lock (`AuditEventRepository.last_for_append`).
+        """
         ...
 
 
@@ -242,6 +277,14 @@ class AuditEventRepository(Protocol):
 
     def list_all(self) -> tuple[AuditEvent, ...]:
         """Return every event in insertion order, which is the chain order (RN-33)."""
+        ...
+
+    def list_for_verification(self) -> tuple[AuditEvent | UnreadableAuditEvent, ...]:
+        """Return every event in insertion order, for the chain verification (RN-33).
+
+        Like `list_all`, except that a row that cannot be rebuilt as a valid `AuditEvent`
+        comes back as an `UnreadableAuditEvent` at its position instead of raising.
+        """
         ...
 
 
@@ -288,6 +331,11 @@ class UnitOfWork(Protocol):
     @property
     def audit_events(self) -> AuditEventRepository:
         """Audit trail of the current transaction (RN-31 to RN-33)."""
+        ...
+
+    @property
+    def reconciliation_run_lock(self) -> ReconciliationRunLock:
+        """Lock that serializes reconciliation runs, bound to the current transaction."""
         ...
 
     def savepoint(self) -> AbstractContextManager[None]:

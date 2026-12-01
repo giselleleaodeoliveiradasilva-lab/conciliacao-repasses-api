@@ -45,7 +45,7 @@ Decisões registradas no [ADR-0008](adr/0008-decisoes-de-persistencia-do-esquema
 - Limite numérico (RN-41): magnitude acima de `NUMERIC(18,2)` / `NUMERIC(9,6)` é rejeitada pelo banco (`numeric field overflow`), nunca truncada. **Casas decimais extras, porém, são arredondadas em silêncio pelo PostgreSQL** (meio para longe do zero) na coerção ao tipo da coluna, antes de qualquer `CHECK`: um `INSERT` direto de `100.005` vira `100.01`, e `0.0199995` em `fee_rate` vira `0.020000`. A proteção da RN-01 é gravar **exclusivamente via domínio e mapeadores**: `Money` rejeita mais de 2 casas e `Contract` rejeita taxa com mais de 6.
   - **Requisito para os repositórios (incremento 4b):** toda escrita passa pelas entidades de domínio e por `infrastructure/db/mappers.py`; nunca `INSERT`/`UPDATE` com valores crus vindos da borda. O teste de caracterização `test_rn01_rn41_database_silently_rounds_extra_decimal_places_on_direct_insert` documenta esse comportamento do banco.
 - Repositórios e Unit of Work ([ADR-0009](adr/0009-repositorios-idempotentes-e-unit-of-work.md)):
-  - Portas em `application/ports.py` (`typing.Protocol`, sem SQLAlchemy): `LedgerEntryRepository`, `SettlementRepository` e `ContractRepository` (`add`, `list_all`), `BatchRepository` (`add`, `find_by_hash`), `IdempotencyKeyRepository` (`claim`, `find`, `complete`, RN-22), `ReconciliationResultRepository` (`add`, `current`, `list_all`, RN-30) e `AuditEventRepository` (`last_for_append`, `add`, `list_all`, RN-31 a RN-33), só inserção e leitura nos dois últimos (RN-32), e `UnitOfWork` (gerenciador de contexto com os sete repositórios, `savepoint()` e `commit()` explícito; sair sem commit ou por exceção desfaz o que não foi confirmado; exceção saindo de um `savepoint()` desfaz só o que foi escrito dentro dele). Também as portas `Clock` (`now()`) e `IdGenerator` (`new_id()`), injetadas (RN-16).
+  - Portas em `application/ports.py` (`typing.Protocol`, sem SQLAlchemy): `LedgerEntryRepository`, `SettlementRepository` e `ContractRepository` (`add`, `list_all`), `BatchRepository` (`add`, `find_by_hash`), `IdempotencyKeyRepository` (`claim`, `find`, `complete`, RN-22), `ReconciliationResultRepository` (`add`, `current`, `list_all`, RN-30) e `AuditEventRepository` (`last_for_append`, `add`, `list_all`, `list_for_verification`, RN-31 a RN-33), só inserção e leitura nos dois últimos (RN-32), `ReconciliationRunLock` (`acquire`, RN-23, [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md)) e `UnitOfWork` (gerenciador de contexto com os sete repositórios e o lock de execução, `savepoint()` e `commit()` explícito; sair sem commit ou por exceção desfaz o que não foi confirmado; exceção saindo de um `savepoint()` desfaz só o que foi escrito dentro dele). Também as portas `Clock` (`now()`) e `IdGenerator` (`new_id()`), injetadas (RN-16).
   - Implementações em `infrastructure/db/`: `repositories.py` (`SqlAlchemy*Repository`), `unit_of_work.py` (`SqlAlchemyUnitOfWork`, que recebe um `sessionmaker`) e `session.py` (`create_database_engine(url)` com `READ COMMITTED` e `create_session_factory(engine)`). Escrita e leitura sempre via `mappers.py`; só entidades de domínio cruzam as portas.
   - RN-21: lançamentos e liquidações são gravados com `INSERT ... ON CONFLICT (chave de negócio) DO NOTHING RETURNING`; se nada for inserido, o registro existente é lido e comparado com a entidade inteira (idêntico → no-op; diferente → `ConflictingRecordError`, sem sobrescrever). Na corrida pela **mesma chave**, o PostgreSQL faz a segunda transação esperar a primeira, então a violação de `UNIQUE` não vaza. O alvo do conflito é só a chave de negócio, então violações de `CHECK` continuam aparecendo como erro do banco. A atomicidade do lote vem do rollback da UoW.
   - Lotes (RN-20): tabela `batches` (migração `0002`) com `UNIQUE (content_hash)`, `CHECK` do formato do hash (`^[0-9a-f]{64}$`) e do `batch_type` (valores de `BatchType`). `SqlAlchemyBatchRepository.add` usa `INSERT ... ON CONFLICT (content_hash) DO NOTHING RETURNING` e devolve se gravou; `find_by_hash` lê pelo hash.
@@ -58,7 +58,7 @@ Decisões registradas no [ADR-0008](adr/0008-decisoes-de-persistencia-do-esquema
 
 ## Resultados persistidos e trilha de auditoria (incremento 7a)
 
-Decisões no [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), que complementa o [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md). Ainda sem endpoints: `VerifyAuditChain` e `ListAuditEvents` existem só como casos de uso, e as rotas ficam para o 7b. O motor de conciliação não foi tocado.
+Decisões no [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), que complementa o [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md). Ainda sem endpoints: `VerifyAuditChain` e `ListAuditEvents` existem só como casos de uso, e as rotas ficam para o 7b2. O motor de conciliação não foi tocado. O caso de uso que usa essa persistência é o `RunReconciliation` (7b1, seção seguinte).
 
 ```
 caso de uso do 7b/7c (uma UnitOfWork)
@@ -72,9 +72,10 @@ caso de uso do 7b/7c (uma UnitOfWork)
       → audit_events.add(evento)
   → commit                                      # libera o lock
 
-VerifyAuditChain.execute()  → list_all() em ordem de inserção → verify_audit_chain
-  → íntegra | primeiro evento inconsistente (event_id, posição, INVALID_GENESIS |
-                                             PREVIOUS_HASH_MISMATCH | HASH_MISMATCH)
+VerifyAuditChain.execute()  → list_for_verification() em ordem de inserção → verify_audit_chain
+  → íntegra | primeiro evento inconsistente (event_id, posição, INVALID_CONTENT |
+                                             INVALID_GENESIS | PREVIOUS_HASH_MISMATCH |
+                                             HASH_MISMATCH)
 ```
 
 - **Domínio** (Python puro, sem relógio nem hash):
@@ -221,18 +222,50 @@ GET /contracts    (sem query)
   - O cabeçalho é documentado no OpenAPI por `openapi_extra` (`IDEMPOTENCY_KEY_OPENAPI`).
 - **Sem autenticação** (decisão da usuária, MVP): a API não deve ser exposta publicamente sem uma camada de autenticação à frente.
 
+## Execução da conciliação (incremento 7b1)
+
+Decisões no [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md). Ainda sem endpoint (7b2); o motor não foi alterado.
+
+```
+RunReconciliation.execute(reference_date, correlation_id)   # application/reconciliation.py
+  → reference_date precisa ser date puro (datetime → InvalidReferenceDateError, RN-40)
+  → uma UnitOfWork:
+      → reconciliation_run_lock.acquire()        # pg_advisory_xact_lock(RECONCILIATION_RUN_LOCK_KEY),
+                                                 #   antes de qualquer leitura
+      → settlements / ledger_entries / contracts .list_all()
+      → reconcile(..., CalendarDaysCalendar(), reference_date)   # puro (RN-16, RN-17)
+      → para cada chave, em ordem de chave:
+          vigente = reconciliation_results.current(chave)
+          nenhum      + PENDENTE   → grava o 1º resultado, sem evento          CREATED
+          nenhum      + finalizado → grava o 1º resultado + evento (de nada)   CREATED
+          PENDENTE    + PENDENTE   → nada                                       UNCHANGED
+          PENDENTE    + finalizado → grava resultado novo + evento (de PENDENTE) TRANSITIONED
+          finalizado  + igual      → nada                                       UNCHANGED
+          finalizado  + diferente  → nada (RN-30)            FINALIZED_DIFFERS_FROM_ENGINE
+          evento: AppendAuditEvent (lock da cadeia depois do de execução), TRANSICAO_AUTOMATICA,
+                  entity_id = result_id novo, autor "sistema", sem motivo, correlation_id
+      → commit (único); qualquer erro desfaz tudo
+  → tuple[ReconciledKey(key, status vigente, KeyOutcome)] em ordem de chave
+```
+
+- **Locks:** sempre execução (`RECONRUN`) → cadeia (`AUDITCHN`). Uma execução simultânea espera a primeira terminar e só então lê; com os mesmos dados, não grava nada (RN-23).
+- **Corrida com outro escritor de resultados** (sem o lock de execução): `SqlAlchemyReconciliationResultRepository.add` traduz a violação de `uq_reconciliation_results_first_result_per_key` ou `uq_reconciliation_results_previous_result_id` em `StaleReconciliationResultError` (causa encadeada); outros erros de integridade saem como estão. A execução inteira é desfeita.
+- **Verificação da cadeia tolerante a linhas ilegíveis:** `AuditEventRepository.list_for_verification` devolve `UnreadableAuditEvent(event_id)` para a linha que o domínio recusa (ex.: autor só com `U+00A0`). No PostgreSQL o instante é lido em UTC e só quando o Python o representa (senão `NULL`), então `'infinity'` ou ano 10000 não derrubam o driver; `VerifyAuditChain` aponta a linha como `INVALID_CONTENT`.
+- **Testes:** unitários com fakes (`tests/unit/application/test_run_reconciliation.py`); no PostgreSQL (`tests/integration/test_run_reconciliation.py`), ponta a ponta, duas execuções simultâneas (a segunda espera a chave `RECONRUN` em `pg_locks`), corrida com escritor sem lock e tradução restrita do erro de integridade; adulteração com `INVALID_CONTENT` em `tests/integration/test_audit_trail.py`.
+
 ## Fluxo principal (conciliação)
 
 ```
-POST /reconciliations {reference_date}
+POST /reconciliations {reference_date}     # rota no 7b2; hoje só o caso de uso
   → api valida entrada
   → RunReconciliation (application)
+      → lock de execução, antes de qualquer leitura (RN-23)
       → carrega dados via repositórios (UnitOfWork)
       → domain.reconcile(...)            # puro, determinístico
       → compara com resultados existentes (RN-23, RN-30)
       → gera AuditEvents + hash encadeado (RN-31..33)
       → persiste tudo em uma transação
-  → api responde resumo por status
+  → api responde o desfecho por chave (formato decidido no 7b2)
 ```
 
 ## Stack

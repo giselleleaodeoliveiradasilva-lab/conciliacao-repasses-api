@@ -24,6 +24,7 @@ from conciliacao.application.audit import (
     audit_event_hash,
     verify_audit_chain,
 )
+from conciliacao.application.ports import UnreadableAuditEvent
 from conciliacao.domain.audit import (
     GENESIS_HASH,
     SYSTEM_AUTHOR,
@@ -270,6 +271,35 @@ def test_rn33_verify_reads_the_chain_from_the_unit_of_work() -> None:
         uow.commit()
     # Act / Assert
     assert VerifyAuditChain(uow).execute() == _broken(2, second, AuditChainIssue.HASH_MISMATCH)
+
+
+def test_rn33_unreadable_event_is_reported_as_invalid_content_at_its_position() -> None:
+    # Arrange: the 2nd row could not be rebuilt as an `AuditEvent` (tampered content)
+    _, (first, second, third) = _append(_AUTOMATIC, _MANUAL, _AUTOMATIC)
+    # Act
+    verification = verify_audit_chain((first, UnreadableAuditEvent(second.event_id), third))
+    # Assert
+    assert verification == _broken(2, second, AuditChainIssue.INVALID_CONTENT)
+
+
+def test_rn33_unreadable_first_event_is_reported_as_invalid_content() -> None:
+    # Arrange
+    _, (first, second) = _append(_AUTOMATIC, _MANUAL)
+    # Act
+    verification = verify_audit_chain((UnreadableAuditEvent(first.event_id), second))
+    # Assert
+    assert verification == _broken(1, first, AuditChainIssue.INVALID_CONTENT)
+
+
+def test_rn33_inconsistency_before_an_unreadable_event_is_the_one_reported() -> None:
+    # Arrange
+    _, (first, second, third) = _append(_AUTOMATIC, _MANUAL, _AUTOMATIC)
+    # Act
+    verification = verify_audit_chain(
+        (first, replace(second, reason="x"), UnreadableAuditEvent(third.event_id))
+    )
+    # Assert
+    assert verification == _broken(2, second, AuditChainIssue.HASH_MISMATCH)
 
 
 # ---------------------------------------------------------------- ListAuditEvents

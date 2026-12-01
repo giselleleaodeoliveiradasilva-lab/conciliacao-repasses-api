@@ -4,11 +4,13 @@ Parity, checked by `tests.contracts.unit_of_work_contract`, covers RN-21 (no-op,
 nothing overwritten), RN-20 (one batch per content hash, never overwritten), RN-22 (one
 idempotency key per route, claimed then completed; savepoints), RN-30 (linear history of
 results per key, `StaleReconciliationResultError`), RN-32/RN-33 (audit events: insertion
-and reading only, insertion order), rollback, the
+and reading only, insertion order), RN-23 (the run lock: reentrant, no data), rollback, the
 guard against use outside the ``with`` block and the insertion read order (RN-16). It does
 NOT cover database constraints (CHECK, NUMERIC(18,2) overflow): those protect boundary
 validation (RN-41) and are tested only against PostgreSQL. Nor does it reproduce the
-advisory lock of `last_for_append`: a fake transaction never runs concurrently with another.
+advisory locks of `last_for_append` and of the run lock, nor rows that cannot be read back
+(`UnreadableAuditEvent`): a fake transaction never runs concurrently with another, and every
+record it holds was built by the domain.
 
 Records live in insertion-ordered collections handed over by `FakeUnitOfWork`, which keeps
 the committed state and discards uncommitted copies on rollback.
@@ -16,7 +18,11 @@ the committed state and discards uncommitted copies on rollback.
 
 from dataclasses import replace
 
-from conciliacao.application.ports import IdempotencyRecord, StoredResponse
+from conciliacao.application.ports import (
+    IdempotencyRecord,
+    StoredResponse,
+    UnreadableAuditEvent,
+)
 from conciliacao.domain.audit import AuditEvent
 from conciliacao.domain.batch import Batch
 from conciliacao.domain.contract import Contract
@@ -180,3 +186,18 @@ class InMemoryAuditEventRepository(_ClosableRepository):
     def list_all(self) -> tuple[AuditEvent, ...]:
         self._require_open()
         return tuple(self.records)
+
+    def list_for_verification(self) -> tuple[AuditEvent | UnreadableAuditEvent, ...]:
+        self._require_open()
+        return tuple(self.records)
+
+
+class InMemoryReconciliationRunLock(_ClosableRepository):
+    """`ReconciliationRunLock`: no concurrency in the fakes, so it only counts acquisitions."""
+
+    def __init__(self) -> None:
+        self.acquisitions = 0
+
+    def acquire(self) -> None:
+        self._require_open()
+        self.acquisitions += 1

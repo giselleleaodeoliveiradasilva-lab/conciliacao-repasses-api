@@ -263,5 +263,5 @@ curl -i -X POST "http://127.0.0.1:8000/contracts" \
 - [x] 4. Persistência e migrações
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
-- [ ] 7. Auditoria com hash encadeado e estorno/ajuste (7a — entregue: resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia, ainda sem endpoints; 7b e 7c pendentes)
+- [ ] 7. Auditoria com hash encadeado e estorno/ajuste (7a — entregue: resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia, ainda sem endpoints; 7b1 — entregue: caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação, ainda sem endpoint; 7b2 e 7c pendentes)
 - [ ] 8. Docker, CI e exemplos de uso

@@ -23,7 +23,7 @@ from datetime import UTC
 from enum import Enum
 from uuid import UUID
 
-from conciliacao.application.ports import Clock, IdGenerator, UnitOfWork
+from conciliacao.application.ports import Clock, IdGenerator, UnitOfWork, UnreadableAuditEvent
 from conciliacao.domain.audit import (
     GENESIS_HASH,
     AuditEntityType,
@@ -143,6 +143,8 @@ class AuditChainIssue(Enum):
     """`previous_hash` is not the stored hash of the event before it."""
     HASH_MISMATCH = "HASH_MISMATCH"
     """The stored hash is not the hash recomputed from the event content."""
+    INVALID_CONTENT = "INVALID_CONTENT"
+    """The stored row cannot be read as a valid event (e.g. tampered outside the domain)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,29 +167,41 @@ class AuditChainVerification:
 _INTACT = AuditChainVerification(intact=True, event_id=None, position=None, issue=None)
 
 
-def verify_audit_chain(events: Iterable[AuditEvent]) -> AuditChainVerification:
+def verify_audit_chain(
+    events: Iterable[AuditEvent | UnreadableAuditEvent],
+) -> AuditChainVerification:
     """Recompute the chain of `events`, in the given (insertion) order (RN-33).
 
-    For each event, in order: its `previous_hash` must be the 64 zeros (first event) or the
-    stored hash of the event before it; then its stored hash must equal the recomputed one.
-    The first event that fails is reported; the rest is not inspected.
+    For each event, in order: it must be readable (an `UnreadableAuditEvent` is reported as
+    `INVALID_CONTENT`); its `previous_hash` must be the 64 zeros (first event) or the stored
+    hash of the event before it; then its stored hash must equal the recomputed one. The
+    first event that fails is reported; the rest is not inspected.
     """
     expected_previous = GENESIS_HASH
     for position, event in enumerate(events, start=1):
-        issue: AuditChainIssue | None = None
-        if event.previous_hash != expected_previous:
-            first = position == 1
-            issue = (
-                AuditChainIssue.INVALID_GENESIS if first else AuditChainIssue.PREVIOUS_HASH_MISMATCH
-            )
-        elif audit_event_hash(event) != event.hash:
-            issue = AuditChainIssue.HASH_MISMATCH
+        if isinstance(event, UnreadableAuditEvent):
+            return _broken(event.event_id, position, AuditChainIssue.INVALID_CONTENT)
+        issue = _chain_issue(event, expected_previous, position)
         if issue is not None:
-            return AuditChainVerification(
-                intact=False, event_id=event.event_id, position=position, issue=issue
-            )
+            return _broken(event.event_id, position, issue)
         expected_previous = event.hash
     return _INTACT
+
+
+def _broken(event_id: UUID, position: int, issue: AuditChainIssue) -> AuditChainVerification:
+    return AuditChainVerification(intact=False, event_id=event_id, position=position, issue=issue)
+
+
+def _chain_issue(
+    event: AuditEvent, expected_previous: str, position: int
+) -> AuditChainIssue | None:
+    """Why the readable `event`, at `position`, breaks the chain; ``None`` if consistent."""
+    if event.previous_hash != expected_previous:
+        first = position == 1
+        return AuditChainIssue.INVALID_GENESIS if first else AuditChainIssue.PREVIOUS_HASH_MISMATCH
+    if audit_event_hash(event) != event.hash:
+        return AuditChainIssue.HASH_MISMATCH
+    return None
 
 
 class VerifyAuditChain:
@@ -197,9 +211,13 @@ class VerifyAuditChain:
         self._uow = uow
 
     def execute(self) -> AuditChainVerification:
-        """Read every event in insertion order and verify the chain (`verify_audit_chain`)."""
+        """Read every event in insertion order and verify the chain (`verify_audit_chain`).
+
+        Rows that cannot be read as valid events are reported as `INVALID_CONTENT` at their
+        position, never raised (`AuditEventRepository.list_for_verification`).
+        """
         with self._uow as uow:
-            return verify_audit_chain(uow.audit_events.list_all())
+            return verify_audit_chain(uow.audit_events.list_for_verification())
 
 
 class ListAuditEvents:

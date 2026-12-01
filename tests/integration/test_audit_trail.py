@@ -4,7 +4,10 @@
   (in another time zone) gives the same canonical JSON and the same hash (RN-33, RN-40).
 - Tampering: rows are changed with direct SQL after disabling the append-only trigger
   **inside the test transaction only** (it is enabled again before the commit); then
-  `VerifyAuditChain` points at the first inconsistent event.
+  `VerifyAuditChain` points at the first inconsistent event. A row that passes the CHECKs
+  of the table but cannot be read as a valid event (author only with U+00A0, instant
+  ``'infinity'`` or out of the years 1 to 9999) is reported as ``INVALID_CONTENT``, never
+  raised (ADR-0015).
 - Concurrency: two transactions appending at the same time produce one intact chain, without
   a fork: the second one waits on the advisory lock of the first (``pg_advisory_xact_lock``).
 
@@ -259,6 +262,89 @@ def test_rn33_tampering_in_the_database_is_detected_at_the_first_inconsistent_ev
         intact=False, event_id=ids[expected], position=position, issue=issue
     )
     assert _trigger_state(engine) == "O"
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # Pass the CHECKs of the table, fail the domain validation (ADR-0015).
+        pytest.param(
+            r"UPDATE audit_events SET author = E'\u00a0' WHERE event_id = :second",
+            id="author-nbsp-only",
+        ),
+        pytest.param(
+            r"UPDATE audit_events SET reason = E'\u00a0\u00a0' WHERE event_id = :second",
+            id="reason-nbsp-only",
+        ),
+        # Cannot even be loaded by the driver as a Python datetime.
+        pytest.param(
+            "UPDATE audit_events SET occurred_at = 'infinity' WHERE event_id = :second",
+            id="instant-infinity",
+        ),
+        pytest.param(
+            "UPDATE audit_events SET occurred_at = '-infinity' WHERE event_id = :second",
+            id="instant-minus-infinity",
+        ),
+        pytest.param(
+            "UPDATE audit_events SET occurred_at = '10000-01-01 00:00:00+00' "
+            "WHERE event_id = :second",
+            id="instant-year-10000",
+        ),
+        pytest.param(
+            "UPDATE audit_events SET occurred_at = '0001-12-31 23:59:59+00 BC' "
+            "WHERE event_id = :second",
+            id="instant-before-year-1",
+        ),
+    ],
+)
+def test_rn33_tampered_row_that_cannot_be_read_is_reported_as_invalid_content(
+    engine: Engine, uow: SqlAlchemyUnitOfWork, statement: str
+) -> None:
+    # Arrange
+    first, second, third = _append(uow, _AUTOMATIC, _MANUAL, _AUTOMATIC)
+    _tamper(engine, statement, first=first.event_id, second=second.event_id, third=third.event_id)
+    # Act
+    verification = VerifyAuditChain(uow).execute()
+    # Assert: located like any other inconsistency, never an exception nor "intact"
+    assert verification == AuditChainVerification(
+        intact=False,
+        event_id=second.event_id,
+        position=2,
+        issue=AuditChainIssue.INVALID_CONTENT,
+    )
+
+
+@pytest.mark.parametrize(
+    "instant",
+    [
+        pytest.param("0001-01-01 00:00:00+00", id="first-instant-in-utc"),
+        pytest.param("9999-12-31 23:59:59.999999+00", id="last-instant-in-utc"),
+    ],
+)
+def test_rn33_rn40_tampered_instant_at_the_limits_is_read_and_reported_as_hash_mismatch(
+    engine: Engine,
+    uow: SqlAlchemyUnitOfWork,
+    sao_paulo_uow: SqlAlchemyUnitOfWork,
+    instant: str,
+) -> None:
+    # Arrange: still representable in UTC, even if not in the session time zone (UTC-03:00)
+    _first, second, _third = _append(uow, _AUTOMATIC, _MANUAL, _AUTOMATIC)
+    _tamper(
+        engine,
+        "UPDATE audit_events SET occurred_at = CAST(:instant AS timestamptz) "
+        "WHERE event_id = :second",
+        instant=instant,
+        second=second.event_id,
+    )
+    # Act
+    verification = VerifyAuditChain(sao_paulo_uow).execute()
+    # Assert
+    assert verification == AuditChainVerification(
+        intact=False,
+        event_id=second.event_id,
+        position=2,
+        issue=AuditChainIssue.HASH_MISMATCH,
+    )
 
 
 def test_rn33_tampered_event_with_recomputed_hash_is_detected_at_the_next_event(

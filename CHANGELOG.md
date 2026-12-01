@@ -5,6 +5,17 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 ## [Não lançado]
 
 ### Adicionado
+- Incremento 7b1 — caso de uso `RunReconciliation` (aplicação), sem endpoint, com o motor de conciliação intacto (RN-16, RN-17, RN-23, RN-30 a RN-33, RN-40; ADR-0015 `Aceito`). Recebe `reference_date` (`date` puro; `datetime` e outros tipos → novo erro `InvalidReferenceDateError`) e `correlation_id` e, numa única UnitOfWork: toma o lock de execução antes de qualquer leitura, chama `reconcile` com `CalendarDaysCalendar`, compara o resultado de cada chave (em ordem de chave) com o vigente e faz um único commit; qualquer erro desfaz tudo.
+  - Chave sem resultado: grava o primeiro; finalizado gera `TRANSICAO_AUTOMATICA` com `previous_state` nulo, `PENDENTE` não gera evento.
+  - Vigente `PENDENTE` e motor finalizado: grava o resultado novo apontando o vigente e gera o evento de `PENDENTE`. `PENDENTE` que continua `PENDENTE` não grava nada.
+  - Vigente finalizado: nada é gravado (RN-23, RN-30); se o motor agora classificar diferente, a chave sai como `FINALIZED_DIFFERS_FROM_ENGINE`.
+  - Eventos com `entity_id` = `result_id` do resultado novo, autor `sistema`, sem motivo e o `correlation_id` recebido.
+  - Retorno: tupla de `ReconciledKey` (chave, status vigente, `KeyOutcome`: `CREATED`, `TRANSITIONED`, `UNCHANGED`, `FINALIZED_DIFFERS_FROM_ENGINE`).
+- Porta `ReconciliationRunLock` (`acquire`), em `UnitOfWork.reconciliation_run_lock`: `pg_advisory_xact_lock` com a nova chave `RECONCILIATION_RUN_LOCK_KEY` (`RECONRUN`), sempre antes do lock da cadeia; fake `InMemoryReconciliationRunLock` e nova bateria `ReconciliationRunLockContract` (fake e PostgreSQL).
+- `AuditChainIssue.INVALID_CONTENT` e `AuditEventRepository.list_for_verification`: a linha adulterada que passa nos `CHECK`s mas não na validação do domínio volta como `UnreadableAuditEvent(event_id)` e é apontada pela `VerifyAuditChain` com posição, em vez de lançar. No PostgreSQL o instante é lido em UTC e só quando representável (anos 1 a 9999), então `'infinity'`, `'-infinity'` e anos fora do intervalo não derrubam o driver.
+- Testes: unitários do caso de uso com fakes (primeiro resultado, transições por dados novos e por janela expirada, reprocessamento sem dados novos, finalizado sinalizado, ordem de chave, `datetime` recusado, lock antes de qualquer leitura e commit único, desfazimento por erro do motor, de evento e de `StaleReconciliationResultError`); no PostgreSQL, ponta a ponta, duas execuções simultâneas (a segunda espera a chave `RECONRUN` em `pg_locks` e não grava nada; ou assume o trabalho se a primeira for desfeita), corrida com escritor sem lock e adulteração com `E' '`, `'infinity'`, `'-infinity'`, ano 10000 e antes do ano 1.
+- ADR-0015 (`Aceito`): regra do primeiro resultado, `PENDENTE` → `PENDENTE` sem registro, chave finalizada sinalizada, `entity_id`, lock de execução e sua chave, tradução do erro de integridade e `INVALID_CONTENT`. Nota por acréscimo no ADR-0014, com as perguntas e pendências resolvidas marcadas.
+
 - Incremento 7a — resultados de conciliação persistidos e trilha de auditoria append-only com hash encadeado (RN-30 a RN-34, ADR-0004, ADR-0014). Sem endpoints novos, e o motor de conciliação não foi tocado.
 - `StoredReconciliationResult` (domínio, imutável): `result_id` (UUID4), chave, status, divergências únicas na ordem fixa, data de referência e `previous_result_id` (nulo no primeiro). O vigente de uma chave é o mais recente; um resultado novo precisa apontar o vigente (`StaleReconciliationResultError`) e nunca altera o anterior (RN-30). Novo erro `InvalidReconciliationResultError`.
 - `AuditEvent` (domínio, Python puro): os campos da RN-31, com tipos `TRANSICAO_AUTOMATICA`, `AJUSTE`, `RESOLUCAO` e `ESTORNO` e entidade `RESULTADO_CONCILIACAO`. Valida motivo obrigatório nos tipos manuais, autor não vazio, textos sem NUL e em UTF-8, instante com fuso (o ingênuo é rejeitado e o de outro offset vira UTC) e hashes com 64 caracteres hexadecimais minúsculos (`InvalidAuditEventError`).
@@ -172,3 +183,6 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - Documentado `--no-cov` para execuções parciais do pytest.
 - `pytest` passa a medir cobertura por padrão (`--cov=conciliacao`), aplicando o `fail_under` configurado.
 - `ruff format` não reformata mais blocos de código dentro de arquivos Markdown (`*.md`).
+
+### Corrigido
+- Pendências do 7a (ADR-0014): sob concorrência, `SqlAlchemyReconciliationResultRepository.add` agora lança `StaleReconciliationResultError` (com o `IntegrityError` como causa) só para as violações de `uq_reconciliation_results_first_result_per_key` e `uq_reconciliation_results_previous_result_id`; outros erros de integridade saem como estão. `VerifyAuditChain` não lança mais `InvalidAuditEventError` por conteúdo adulterado: aponta o evento como `INVALID_CONTENT`.

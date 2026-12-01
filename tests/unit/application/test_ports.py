@@ -1,7 +1,8 @@
-"""Surface of the ports (RN-16, RN-32).
+"""Surface of the ports (RN-16, RN-23, RN-32).
 
 RN-32: the audit trail and the reconciliation results are append-only, so their repository
-ports expose only insertion and reading, never an update or a removal.
+ports expose only insertion and reading, never an update or a removal. RN-23: the run lock
+only serializes reconciliation runs; it reads and writes nothing.
 """
 
 import inspect
@@ -13,6 +14,7 @@ from conciliacao.application.ports import (
     Clock,
     IdGenerator,
     ReconciliationResultRepository,
+    ReconciliationRunLock,
 )
 
 
@@ -27,7 +29,11 @@ def _public_methods(port: type) -> set[str]:
 @pytest.mark.parametrize(
     ("port", "methods"),
     [
-        pytest.param(AuditEventRepository, {"add", "last_for_append", "list_all"}, id="events"),
+        pytest.param(
+            AuditEventRepository,
+            {"add", "last_for_append", "list_all", "list_for_verification"},
+            id="events",
+        ),
         pytest.param(ReconciliationResultRepository, {"add", "current", "list_all"}, id="results"),
     ],
 )
@@ -45,3 +51,8 @@ def test_rn32_append_only_repositories_expose_only_insert_and_read(
 def test_rn16_time_and_identifiers_come_from_injected_ports(port: type, methods: set[str]) -> None:
     # Act / Assert
     assert _public_methods(port) == methods
+
+
+def test_rn23_run_lock_port_only_acquires_the_lock() -> None:
+    # Act / Assert
+    assert _public_methods(ReconciliationRunLock) == {"acquire"}

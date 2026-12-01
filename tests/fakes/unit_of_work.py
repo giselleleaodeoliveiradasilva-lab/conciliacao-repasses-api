@@ -1,5 +1,5 @@
 """In-memory `UnitOfWork`: explicit commit, rollback of everything not committed (RN-21),
-savepoints (RN-22), stored results and audit events (RN-30 to RN-33)."""
+savepoints (RN-22), stored results and audit events (RN-30 to RN-33), run lock (RN-23)."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,6 +20,7 @@ from tests.fakes.repositories import (
     InMemoryIdempotencyKeyRepository,
     InMemoryLedgerEntryRepository,
     InMemoryReconciliationResultRepository,
+    InMemoryReconciliationRunLock,
     InMemorySettlementRepository,
 )
 
@@ -71,6 +72,7 @@ class _Transaction:
     idempotency_keys: InMemoryIdempotencyKeyRepository
     reconciliation_results: InMemoryReconciliationResultRepository
     audit_events: InMemoryAuditEventRepository
+    reconciliation_run_lock: InMemoryReconciliationRunLock
 
 
 class FakeUnitOfWork:
@@ -120,6 +122,10 @@ class FakeUnitOfWork:
     def audit_events(self) -> InMemoryAuditEventRepository:
         return self._require_transaction().audit_events
 
+    @property
+    def reconciliation_run_lock(self) -> InMemoryReconciliationRunLock:
+        return self._require_transaction().reconciliation_run_lock
+
     def _new_batch_repository(self, records: dict[str, Batch]) -> InMemoryBatchRepository:
         """Build the batch repository of a transaction; tests override it to inject races."""
         return InMemoryBatchRepository(records)
@@ -129,6 +135,16 @@ class FakeUnitOfWork:
     ) -> InMemoryIdempotencyKeyRepository:
         """Build the idempotency key repository of a transaction; tests override it."""
         return InMemoryIdempotencyKeyRepository(records)
+
+    def _new_reconciliation_result_repository(
+        self, records: list[StoredReconciliationResult]
+    ) -> InMemoryReconciliationResultRepository:
+        """Build the results repository of a transaction; tests override it to inject races."""
+        return InMemoryReconciliationResultRepository(records)
+
+    def _new_reconciliation_run_lock(self) -> InMemoryReconciliationRunLock:
+        """Build the run lock of a transaction; tests override it to observe it."""
+        return InMemoryReconciliationRunLock()
 
     def __enter__(self) -> Self:
         if self._transaction is not None:
@@ -141,10 +157,11 @@ class FakeUnitOfWork:
             contracts=InMemoryContractRepository(state.contracts),
             batches=self._new_batch_repository(state.batches),
             idempotency_keys=self._new_idempotency_key_repository(state.idempotency_keys),
-            reconciliation_results=InMemoryReconciliationResultRepository(
+            reconciliation_results=self._new_reconciliation_result_repository(
                 state.reconciliation_results
             ),
             audit_events=InMemoryAuditEventRepository(state.audit_events),
+            reconciliation_run_lock=self._new_reconciliation_run_lock(),
         )
         return self
 
@@ -163,6 +180,7 @@ class FakeUnitOfWork:
         transaction.idempotency_keys.close()
         transaction.reconciliation_results.close()
         transaction.audit_events.close()
+        transaction.reconciliation_run_lock.close()
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:

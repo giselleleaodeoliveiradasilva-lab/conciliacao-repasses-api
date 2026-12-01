@@ -202,11 +202,16 @@ A usuária aprovou as decisões de escopo:
   1. Uma liquidação nova para uma chave com resultado finalizado (ex.: segunda liquidação depois
      de um `CONCILIADO`) não gera transição automática (RN-30). O resultado guardado não registra
      quais liquidações compunham o grupo. Se for preciso preservar essa composição, será uma
-     migração para a frente, e as linhas anteriores ficarão sem ela.
+     migração para a frente, e as linhas anteriores ficarão sem ela. *(7b1: a chave finalizada
+     não muda e é sinalizada como `FINALIZED_DIFFERS_FROM_ENGINE`; a composição continua sem
+     registro — ver [ADR-0015](0015-execucao-da-conciliacao-persistida.md).)*
   2. A resolução de `DUPLICADO` (7c) talvez precise indicar qual liquidação é aceita.
   3. A validação das transições permitidas (`InvalidTransitionError`, RN-30) não está no
-     `AuditEvent`: fica com os casos de uso do 7b e do 7c.
+     `AuditEvent`: fica com os casos de uso do 7b e do 7c. *(Resolvida para o 7b1 no
+     ADR-0015: o caso de uso só produz a transição automática permitida; as manuais ficam
+     para o 7c.)*
   4. O `entity_id` de um evento de transição: proposta, o `result_id` do resultado novo.
+     *(Resolvida no ADR-0015: decisão da usuária, o `result_id` do resultado novo.)*
 - **Pendências aceitas pela usuária para o 7b:**
   1. `VerifyAuditChain` lê os eventos pelo mapeador, que revalida no domínio. Uma linha adulterada
      que passe nos `CHECK`s do banco mas não na validação do domínio (ex.: autor só com
@@ -214,9 +219,19 @@ A usuária aprovou as decisões de escopo:
      `'infinity'` ou com ano acima de 9999) faz a verificação lançar `InvalidAuditEventError`
      em vez de apontar o evento. Nunca resulta em falso "íntegro". Correção prevista: tratar a
      linha que não pode ser lida como inconsistência localizada, ou alinhar os `CHECK`s ao
-     domínio.
+     domínio. *(Resolvida no ADR-0015: `AuditChainIssue.INVALID_CONTENT`, via
+     `list_for_verification`.)*
   2. Sob concorrência, `reconciliation_results.add` pode falhar por erro de integridade do banco
-     em vez de `StaleReconciliationResultError` (§1); a tradução fica para o 7b.
+     em vez de `StaleReconciliationResultError` (§1); a tradução fica para o 7b. *(Resolvida
+     no ADR-0015: só as duas constraints do histórico linear são traduzidas; as execuções são
+     serializadas por um lock próprio.)*
 - O que precisa ser verdade para revisitarmos esta decisão: volume que torne a serialização global
   um gargalo (cadeia por entidade, ADR-0004), ou uma regra que exija consultar resultados por
   divergência ou fixar a composição do grupo.
+
+## Nota (incremento 7b1, acréscimo — a decisão acima não muda)
+O [ADR-0015](0015-execucao-da-conciliacao-persistida.md) (caso de uso `RunReconciliation`)
+resolve as perguntas em aberto 3 e 4 e as duas pendências aceitas para o 7b, e responde em
+parte à pergunta 1. A pergunta 2 continua para o 7c. Também trata a corrida citada no §1
+("repetir ou serializar execuções"): as execuções são serializadas por um advisory lock próprio
+(`RECONCILIATION_RUN_LOCK_KEY`, `RECONRUN`), sempre tomado antes do lock da cadeia.
