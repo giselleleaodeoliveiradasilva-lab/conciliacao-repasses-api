@@ -64,7 +64,9 @@ def _status_of(result: ImportBatchResult) -> int:
             "Registro conflitante (RN-21), nada foi gravado; ou Idempotency-Key já usada com "
             "outra requisição (RN-22)."
         ),
-        status.HTTP_413_CONTENT_TOO_LARGE: _problem("Corpo acima de 10 MiB (RN-41)."),
+        status.HTTP_413_CONTENT_TOO_LARGE: _problem(
+            "Corpo acima do limite configurado (padrão 10 MiB, RN-41)."
+        ),
         status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: _problem("Content-Type diferente de text/csv."),
         status.HTTP_422_UNPROCESSABLE_CONTENT: _problem(
             "Arquivo ou parâmetros inválidos (RN-41); `errors` lista os problemas do arquivo.",

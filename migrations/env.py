@@ -2,6 +2,8 @@
 
 No URL or secret is stored in ``alembic.ini`` or in the repository. The URL must use the
 psycopg 3 driver, e.g. ``postgresql+psycopg://user:password@localhost:5432/conciliacao``.
+The connection is opened with the same 5 s ``connect_timeout`` as the API (ADR-0021, D7a);
+a ``connect_timeout`` in the URL is overridden.
 """
 
 import os
@@ -11,6 +13,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from conciliacao.infrastructure.db.models import Base
+from conciliacao.infrastructure.db.session import CONNECT_TIMEOUT_SECONDS
 
 config = context.config
 if config.config_file_name is not None:
@@ -43,7 +46,11 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run the migrations against the database, in a single transaction."""
-    engine = create_engine(_database_url(), poolclass=pool.NullPool)
+    engine = create_engine(
+        _database_url(),
+        poolclass=pool.NullPool,
+        connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+    )
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():

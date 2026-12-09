@@ -6,6 +6,13 @@ Configuration loading (``pydantic-settings``) is not done here: callers pass the
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+CONNECT_TIMEOUT_SECONDS = 5
+"""Maximum wait to open a database connection, in seconds (decision of the user, ADR-0021).
+
+Passed to psycopg as ``connect_timeout``: without it, an unreachable database that drops
+packets holds a request (the readiness check included) until the operating system gives up.
+"""
+
 
 def create_database_engine(database_url: str) -> Engine:
     """Create the engine for `database_url` (e.g. ``postgresql+psycopg://...``).
@@ -15,8 +22,16 @@ def create_database_engine(database_url: str) -> Engine:
     ``INSERT ... ON CONFLICT DO NOTHING`` skips a row committed by a concurrent transaction,
     the next statement must see that row to compare it. Under ``REPEATABLE READ`` the
     database would raise a serialization failure instead.
+
+    Every connection is opened with ``connect_timeout`` = `CONNECT_TIMEOUT_SECONDS` (5 s);
+    ``connect_args`` take precedence over the URL query, so a ``connect_timeout`` written in
+    the URL is ignored. `migrations/env.py` uses the same constant.
     """
-    return create_engine(database_url, isolation_level="READ COMMITTED")
+    return create_engine(
+        database_url,
+        isolation_level="READ COMMITTED",
+        connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+    )
 
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:

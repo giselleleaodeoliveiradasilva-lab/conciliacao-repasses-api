@@ -406,3 +406,11 @@ class AuditChainVerificationResponse(BaseModel):
     event_id: UUID | None
     position: int | None
     issue: AuditChainIssue | None
+
+
+class HealthResponse(BaseModel):
+    """Body of the health checks (``GET /health/live`` and ``GET /health/ready``, ADR-0021)."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    status: Literal["ok"]

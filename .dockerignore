@@ -1,0 +1,29 @@
+# Contexto de build da imagem (ADR-0021): só entram pyproject.toml, uv.lock, README.md, src/,
+# alembic.ini e migrations/. Nada de ambiente local, caches, segredos, testes ou docs.
+.git
+.gitignore
+.venv
+**/__pycache__
+**/*.py[cod]
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.hypothesis
+.import_linter_cache
+.coverage
+.coverage.*
+htmlcov
+coverage.xml
+.env
+.env.*
+tests
+docs
+.claude
+CLAUDE.md
+CHANGELOG.md
+Dockerfile
+docker-compose.yml
+.dockerignore
+.github
+.idea
+.vscode

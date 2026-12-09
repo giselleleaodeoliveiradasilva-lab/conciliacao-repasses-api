@@ -50,6 +50,36 @@ class UnreadableStoredRecordError(Exception):
         self.record_id = record_id
 
 
+class DatabaseUnavailableError(Exception):
+    """The database did not answer the readiness check (ADR-0021).
+
+    Raised by `DatabaseProbe.ping`; defined here, as `UnreadableStoredRecordError`, because the
+    infrastructure raises it and the API maps it (HTTP 503). The message is fixed: the error
+    of the database (which may name the host, the user or the SQL) is never chained, only its
+    type is kept.
+
+    Attributes:
+        cause_type: Qualified name of the type of the database error, e.g.
+            ``sqlalchemy.exc.OperationalError``.
+    """
+
+    def __init__(self, cause_type: str) -> None:
+        super().__init__("the database did not answer")
+        self.cause_type = cause_type
+
+
+class DatabaseProbe(Protocol):
+    """Checks that the database answers, for ``GET /health/ready`` (ADR-0021)."""
+
+    def ping(self) -> None:
+        """Run a trivial query on the database (``SELECT 1``).
+
+        Raises:
+            DatabaseUnavailableError: The database did not answer.
+        """
+        ...
+
+
 class Clock(Protocol):
     """Source of the current instant, injected (RN-16, RN-40).
 

@@ -52,6 +52,13 @@ from conciliacao.domain.money import Money
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 """Default maximum file size: 10 MiB (RN-41)."""
 
+MAX_ALLOWED_BYTES = 100 * 1024 * 1024
+"""Ceiling of the configurable file size limit: 100 MiB, inclusive (RN-41; ADR-0021).
+
+Checked by `create_app` (and, from the environment, by `Settings`); the reader itself
+accepts any `max_bytes` it is given.
+"""
+
 _HEADER_LINE = 1
 
 MAX_ISSUES = 1000

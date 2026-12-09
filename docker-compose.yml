@@ -1,0 +1,67 @@
+# Pilha local: PostgreSQL 17.6 -> migração (alembic upgrade head) -> API (ADR-0021).
+#   cp .env.example .env   # e troque os valores fictícios
+#   docker compose up --build
+# A API fica em http://127.0.0.1:8000 (só localhost: a API não tem autenticação).
+
+name: conciliacao
+
+x-database-url: &database-url "postgresql+psycopg://${POSTGRES_USER:?defina POSTGRES_USER no .env}:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@db:5432/${POSTGRES_DB:?defina POSTGRES_DB no .env}"
+
+services:
+  db:
+    image: postgres:17.6
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?defina POSTGRES_USER no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: ${POSTGRES_DB:?defina POSTGRES_DB no .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  migrate:
+    # Same image as the api (built by the api service; depends_on makes it built first).
+    image: conciliacao-api:local
+    pull_policy: never
+    command: ["alembic", "upgrade", "head"]
+    # The image HEALTHCHECK probes uvicorn, which this one-off command does not run.
+    healthcheck:
+      disable: true
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    image: conciliacao-api:local
+    # Always built locally, never pulled (the image is not published anywhere).
+    pull_policy: build
+    environment:
+      DATABASE_URL: *database-url
+      CONCILIACAO_MAX_UPLOAD_BYTES: ${CONCILIACAO_MAX_UPLOAD_BYTES:-10485760}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # Readiness (o banco faz parte da pilha); a imagem usa /health/live (ADR-0021).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  db-data:

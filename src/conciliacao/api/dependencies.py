@@ -1,11 +1,12 @@
 """FastAPI dependencies: unit of work per request, batch parser, clock and identifier
-generator (RN-16), the request bodies (CSV and JSON, read in streaming up to a size limit),
-the JSON media type, the query parameter checks (RN-41) and the ``Idempotency-Key`` header
-(RN-22).
+generator (RN-16), the database probe of the readiness check (ADR-0021), the request bodies
+(CSV and JSON, read in streaming up to a size limit), the JSON media type, the query parameter
+checks (RN-41) and the ``Idempotency-Key`` header (RN-22).
 
 The concrete implementations come from the composition root (`conciliacao.api.app`), which
 stores them in `Wiring`; this module does not import the infrastructure. Tests replace
-`get_unit_of_work`, `get_batch_parser`, `get_clock` or `get_id_generator` through
+`get_unit_of_work`, `get_batch_parser`, `get_clock`, `get_id_generator` or
+`get_database_probe` through
 ``app.dependency_overrides``.
 """
 
@@ -21,7 +22,7 @@ from pydantic import BaseModel, ValidationError
 
 from conciliacao.api.errors import PayloadTooLargeError, UnsupportedMediaTypeError
 from conciliacao.application.idempotency import is_valid_idempotency_key
-from conciliacao.application.ports import Clock, IdGenerator, UnitOfWork
+from conciliacao.application.ports import Clock, DatabaseProbe, IdGenerator, UnitOfWork
 from conciliacao.domain.batch import BatchType, ParsedBatch
 
 _CSV_MEDIA_TYPE = "text/csv"
@@ -47,10 +48,11 @@ class Wiring:
     Attributes:
         unit_of_work_factory: Builds a new unit of work; called once per request.
         parse_batch: Batch file parser.
-        max_body_bytes: Maximum size of a batch file body (RN-41); bodies above it are cut
-            while being read.
+        max_body_bytes: Maximum size of a batch file body (RN-41, configurable since
+            ADR-0021); bodies above it are cut while being read.
         clock: Source of the current instant of the audit events (RN-16, RN-40).
         ids: Source of the identifiers of results and events (RN-16).
+        database_probe: Checks that the database answers (``GET /health/ready``).
     """
 
     unit_of_work_factory: Callable[[], UnitOfWork]
@@ -58,6 +60,7 @@ class Wiring:
     max_body_bytes: int
     clock: Clock
     ids: IdGenerator
+    database_probe: DatabaseProbe
 
 
 def _wiring(request: Request) -> Wiring:
@@ -82,6 +85,11 @@ def get_clock(request: Request) -> Clock:
 def get_id_generator(request: Request) -> IdGenerator:
     """The identifier generator of the app."""
     return _wiring(request).ids
+
+
+def get_database_probe(request: Request) -> DatabaseProbe:
+    """The database probe of the app (readiness check, ADR-0021)."""
+    return _wiring(request).database_probe
 
 
 def normalized_media_type(content_type: str | None) -> str:

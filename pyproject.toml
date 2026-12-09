@@ -142,3 +142,20 @@ name = "Aplicação não depende de framework nem ORM"
 type = "forbidden"
 source_modules = ["conciliacao.application"]
 forbidden_modules = ["fastapi", "sqlalchemy", "alembic", "psycopg"]
+
+# ADR-0021: the process configuration is read only by the entry point. `api/settings.py` is the
+# only module that imports pydantic-settings, and only `api/main.py` imports it; every other
+# layer receives the values by parameter (`create_app`, `create_database_engine`).
+[[tool.importlinter.contracts]]
+name = "API: só main.py importa as configurações (settings.py)"
+type = "forbidden"
+source_modules = ["conciliacao.api.*"]
+forbidden_modules = ["conciliacao.api.settings"]
+ignore_imports = ["conciliacao.api.main -> conciliacao.api.settings"]
+
+[[tool.importlinter.contracts]]
+name = "pydantic-settings só em api/settings.py"
+type = "forbidden"
+source_modules = ["conciliacao.api.*", "conciliacao.application", "conciliacao.infrastructure"]
+forbidden_modules = ["pydantic_settings"]
+ignore_imports = ["conciliacao.api.settings -> pydantic_settings"]

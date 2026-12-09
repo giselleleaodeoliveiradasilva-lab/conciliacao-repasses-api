@@ -20,6 +20,7 @@ status says it all), ``title`` (the HTTP status phrase), ``status``, ``detail`` 
 | `UnsupportedMediaTypeError` | 415 |
 | other HTTP errors of the framework (unknown route, method) | their status |
 | `UnreadableStoredRecordError` (a stored row that is not a valid record) | 500, own text |
+| `DatabaseUnavailableError` (readiness check, ADR-0021) | 503, fixed text |
 | anything else | 500, from `conciliacao.api.correlation` |
 
 Details are fixed texts or issue messages, which never echo the batch content nor the values
@@ -31,6 +32,8 @@ statuses or values, so they are neither returned nor logged. An invalid UUID in 
 reported with a fixed message: Pydantic's own message quotes a character of the value.
 An unreadable stored row is answered with a fixed text too, and logged as an error with the
 kind and the id of the row only, never its content nor the chained error (ADR-0019).
+A failed readiness check is answered with a fixed text and logged as a warning with the
+types of the errors only, never the message of the database error (ADR-0021).
 """
 
 from collections.abc import Callable
@@ -47,7 +50,7 @@ from starlette.types import Scope
 
 from conciliacao.api.mappers import to_batch_issues_out
 from conciliacao.api.schemas import BatchValidationProblemDetails, ProblemDetails
-from conciliacao.application.ports import UnreadableStoredRecordError
+from conciliacao.application.ports import DatabaseUnavailableError, UnreadableStoredRecordError
 from conciliacao.domain.errors import (
     BatchValidationError,
     ConflictingRecordError,
@@ -216,6 +219,21 @@ def _unreadable_stored_record(request: Request, exception: Exception) -> Respons
     return problem_response(status.value, _UNREADABLE_STORED_RECORD, correlation_id)
 
 
+def _database_unavailable(request: Request, exception: Exception) -> Response:
+    error = cast(DatabaseUnavailableError, exception)  # registered for this type only
+    correlation_id = correlation_id_of(request.scope)
+    status = HTTPStatus.SERVICE_UNAVAILABLE
+    # Types only: the message of the database error may name the host, the user or the SQL.
+    _logger.warning(
+        "database_unavailable",
+        correlation_id=correlation_id,
+        status_code=status.value,
+        error_type=type(error).__name__,
+        cause_type=error.cause_type,
+    )
+    return problem_response(status.value, "the database is not available", correlation_id)
+
+
 def _invalid_contract(request: Request, error: Exception) -> Response:
     return _rejected(request, 422, error, "the contract is invalid; nothing was stored")
 
@@ -312,6 +330,7 @@ _HANDLERS: dict[type[Exception], Callable[[Request, Exception], Response]] = {
     ReconciliationResultNotFoundError: _reconciliation_result_not_found,
     InvalidManualActionError: _invalid_manual_action,
     UnreadableStoredRecordError: _unreadable_stored_record,
+    DatabaseUnavailableError: _database_unavailable,
     # The more specific InvalidFeeRateError is listed too: Starlette picks by the MRO.
     InvalidContractError: _invalid_contract,
     InvalidFeeRateError: _invalid_fee_rate,

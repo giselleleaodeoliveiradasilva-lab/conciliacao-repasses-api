@@ -57,7 +57,62 @@ O projeto usa dois agentes do Claude Code com papéis separados: um **Implementa
 
 ## Como rodar
 
-> As instruções completas (Docker Compose, migrações, exemplos de API) serão adicionadas conforme os incrementos forem entregues.
+### Com Docker Compose (banco, migrações e API)
+
+Pré-requisito: Docker com Compose v2. As credenciais vêm de um `.env` na raiz, copiado do exemplo
+(que só tem valores **fictícios**; troque-os, e nunca versione o `.env`). Use uma senha sem
+caracteres especiais de URL (`@ : / ? # %`) e sem `$`: a mesma senha vai literal para o contêiner
+do banco e dentro do `DATABASE_URL` montado pelo compose, e o `$` passa pela interpolação do
+compose.
+
+```bash
+cp .env.example .env          # edite POSTGRES_PASSWORD e, se quiser, os demais valores
+docker compose up --build     # db (postgres:17.6) → migrate (alembic upgrade head) → api
+```
+
+- `db`: PostgreSQL 17.6, com volume nomeado `db-data`; healthcheck por `pg_isready`.
+- `migrate`: a mesma imagem da API roda `alembic upgrade head` e termina; a API só sobe depois
+  que ele termina com sucesso e o banco está *healthy*.
+- `api`: `http://127.0.0.1:8000` (a porta é publicada **só em localhost**, porque a API não tem
+  autenticação); healthcheck em `GET /health/ready`.
+
+```bash
+curl -i http://127.0.0.1:8000/health/ready
+docker compose down            # para a pilha (mantém os dados)
+docker compose down -v         # para e apaga o volume do banco
+```
+
+A imagem (`Dockerfile`, multi-stage com `uv`, `python:3.13-slim`, usuário não-root `app`, sem
+dependências de desenvolvimento) não é publicada em registro nenhum. Decisões no
+[ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md).
+
+### Variáveis de ambiente
+
+| Variável | Obrigatória | Padrão | Uso |
+|---|---|---|---|
+| `DATABASE_URL` | sim | — | URL do PostgreSQL com o driver psycopg 3 (`postgresql+psycopg://usuario:senha@host:5432/banco`); lida pela API e pelo Alembic. No compose, é montada a partir das três abaixo. |
+| `CONCILIACAO_MAX_UPLOAD_BYTES` | não | `10485760` (10 MiB) | Tamanho máximo dos arquivos de `POST /batches`, em bytes (RN-41): só dígitos, de 1 a `104857600` (100 MiB, inclusivo). Acima dele, `413`. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | sim, no compose | — | Credenciais do contêiner `db`; o compose recusa subir sem elas. |
+
+Configuração inválida (URL ausente ou vazia, limite `0`, negativo, acima de 100 MiB, com ponto, sinal,
+espaços ou não numérico) impede a API de iniciar, com uma mensagem fixa por variável que **nunca** mostra a
+URL nem a senha. O limite do corpo JSON (64 KiB) é fixo. A API espera no máximo 5 s para abrir uma
+conexão com o banco (`connect_timeout`); depois disso, a requisição falha (na readiness, `503`).
+A migração (`alembic upgrade head`) usa o mesmo limite. O valor é fixo: um `connect_timeout`
+passado na query da `DATABASE_URL` (por exemplo, `...?connect_timeout=60`) é **ignorado**, porque o
+timeout de 5 s prevalece.
+
+### Health checks
+
+| Rota | O que verifica | Respostas |
+|---|---|---|
+| `GET /health/live` | só o processo (não consulta o banco); healthcheck da imagem Docker | `200 {"status":"ok"}` |
+| `GET /health/ready` | o banco responde a `SELECT 1`; healthcheck da API no compose | `200 {"status":"ok"}`; `503` RFC 9457 com `detail` fixo `the database is not available` |
+
+Sem corpo nem `Idempotency-Key` (o cabeçalho é ignorado); parâmetro de query → `422`. O `503` não
+traz nada do erro do banco; o log `database_unavailable` registra só os tipos do erro.
+
+### Desenvolvimento local
 
 Pré-requisitos: Python 3.13, [uv](https://docs.astral.sh/uv/) e Docker.
 
@@ -131,7 +186,8 @@ espaços nas bordas dos campos ou BOM) não grava nada (RN-20).
 > que autentique as requisições).
 
 Com o banco migrado (seção anterior), suba a API informando `DATABASE_URL` (obrigatória: sem ela, a
-inicialização falha com mensagem explicativa):
+inicialização falha com mensagem explicativa; ver [Variáveis de ambiente](#variáveis-de-ambiente)),
+ou use o [Docker Compose](#com-docker-compose-banco-migrações-e-api):
 
 ```bash
 export DATABASE_URL="postgresql+psycopg://usuario:senha@localhost:5432/conciliacao"
@@ -168,7 +224,7 @@ x-correlation-id: 6f1c2a9e-1b7d-4c3e-9a51-2f8d0b7e4c10
 | Lote novo | `201`, `created: true` |
 | Mesmo conteúdo já importado (inclusive com CRLF, BOM ou espaços nas bordas) | `200`, `created: false`; nada é gravado (RN-20) |
 | Registro com a mesma chave e conteúdo diferente | `409`; nada é gravado (RN-21) |
-| Corpo acima de 10 MiB | `413` |
+| Corpo acima do limite (`CONCILIACAO_MAX_UPLOAD_BYTES`, padrão 10 MiB) | `413` |
 | `Content-Type` diferente de `text/csv` | `415` |
 | Arquivo inválido | `422` com `errors: [{line, field, message}]` (RN-41) |
 | Query inválida (`source` ou `batch_type` ausente ou inválido, `source` com mais de 128 caracteres, parâmetro desconhecido ou repetido) | `422` |
@@ -498,4 +554,4 @@ content-disposition: attachment; filename="audit-events.csv"
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
 - [x] 7. Auditoria com hash encadeado e estorno/ajuste (7a — resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c1 — casos de uso de ajuste, resolução e estorno manuais; 7c2 — entregue: rotas HTTP das ações manuais, com `Idempotency-Key`, e consulta de um resultado por id)
-- [ ] 8. Docker, CI e exemplos de uso (8a — entregue: datas fora da faixa isoladas por chave no motor, tetos de datas e prazos na borda e registros gravados ilegíveis, [ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md); 8b — entregue: exportação CSV segura dos resultados vigentes e da trilha de auditoria, `GET /exports/reconciliation-results.csv` e `GET /exports/audit-events.csv`, [ADR-0020](docs/adr/0020-exportacao-csv-segura.md))
+- [ ] 8. Docker, CI e exemplos de uso (8a — entregue: datas fora da faixa isoladas por chave no motor, tetos de datas e prazos na borda e registros gravados ilegíveis, [ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md); 8b — entregue: exportação CSV segura dos resultados vigentes e da trilha de auditoria, `GET /exports/reconciliation-results.csv` e `GET /exports/audit-events.csv`, [ADR-0020](docs/adr/0020-exportacao-csv-segura.md); 8c — entregue: configuração por `Settings` com `DATABASE_URL` e `CONCILIACAO_MAX_UPLOAD_BYTES`, health checks `GET /health/live` e `GET /health/ready`, `Dockerfile` e `docker-compose.yml` com PostgreSQL 17.6 e migração, [ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md))
