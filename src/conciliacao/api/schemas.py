@@ -148,19 +148,19 @@ IsoDateText = Annotated[
     str,
     _format_check(parse_iso_date),
     Field(
-        description="Data AAAA-MM-DD.",
+        description="Data AAAA-MM-DD, de 1900-01-01 a 2999-12-31 (RN-41).",
         examples=["2026-01-01"],
         json_schema_extra={"format": "date"},
     ),
 ]
-MAX_DAY_COUNT = 2_147_483_647
-"""Largest day count the ``INTEGER`` (int4) columns hold; no lower business ceiling (RN-17)."""
+MAX_DAY_COUNT = 3_650
+"""Business ceiling of `settlement_days` and `date_tolerance_days` (RN-41, ADR-0019)."""
 DayCount = Annotated[
     int,
     Field(
         ge=0,
         le=MAX_DAY_COUNT,
-        description="Dias corridos, de 0 a 2147483647 (limite da coluna INTEGER).",
+        description="Dias corridos, de 0 a 3650 (RN-41).",
         examples=[2],
     ),
 ]
@@ -178,8 +178,8 @@ class ContractIn(BaseModel):
     optional by omission only (default 0.00 in the contract currency, RN-05); `valid_until`
     must be given, ``null`` meaning indefinitely valid (RN-06). ``valid_from <= valid_until``
     is not checked (decision of increment 3a). The currency format is checked by the domain
-    (RN-02). Day counts go up to `MAX_DAY_COUNT`, the ``INTEGER`` column, so a larger one is
-    a 422 here instead of a database error (RN-17, RN-41).
+    (RN-02). Day counts go up to `MAX_DAY_COUNT` and dates lie between 1900-01-01 and
+    2999-12-31, the business ceilings of RN-41; beyond them, a 422 here (ADR-0019).
     """
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)

@@ -26,7 +26,6 @@ from conciliacao.domain.audit import SYSTEM_AUTHOR, AuditEntityType, AuditEvent,
 from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import (
-    DateOutOfRangeError,
     InvalidAuditEventError,
     InvalidReferenceDateError,
     StaleReconciliationResultError,
@@ -591,14 +590,24 @@ def test_rn30_stale_result_rolls_back_the_whole_run() -> None:
     assert _events(uow) == ()
 
 
-def test_rn17_engine_error_propagates_and_nothing_is_written() -> None:
-    # Arrange: D+2 from 9999-12-31 is out of the supported date range
+def test_rn13_rn17_key_with_expected_date_out_of_range_is_stored_as_pendente_alone() -> None:
+    # Arrange: D+2 from 9999-12-31 is out of the supported date range (stored before the
+    # RN-41 ceilings); TX-1 is an ordinary CONCILIADO pair
     uow = FakeUnitOfWork()
-    _seed(uow, make_ledger_entry(transaction_date=date(9999, 12, 31)))
-    # Act / Assert
-    with pytest.raises(DateOutOfRangeError):
-        _use_case(uow).execute(_LAST_DAY, _CORRELATION_ID)
-    assert _results(uow) == ()
+    out_of_range = make_ledger_entry(transaction_id="TX-0", transaction_date=date(9999, 12, 31))
+    _seed(uow, out_of_range, _ENTRY, _SETTLEMENT)
+    # Act
+    outcome = _use_case(uow).execute(_LAST_DAY, _CORRELATION_ID)
+    # Assert: the run goes on; that key is PENDENTE without discrepancies and has no event
+    assert outcome == (
+        ReconciledKey(MatchKey("ACQUIRER_A", "TX-0"), PENDENTE, KeyOutcome.CREATED),
+        ReconciledKey(_KEY, CONCILIADO, KeyOutcome.CREATED),
+    )
+    assert _results(uow) == (
+        _result(1, PENDENTE, key=MatchKey("ACQUIRER_A", "TX-0")),
+        _result(2, CONCILIADO),
+    )
+    assert [_transition(event) for event in _events(uow)] == [_automatic(2, None, CONCILIADO)]
 
 
 def test_rn16_clock_advances_only_per_event() -> None:

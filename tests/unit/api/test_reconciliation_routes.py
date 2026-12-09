@@ -5,9 +5,10 @@ Rules: RN-16 (key order), RN-23 (a rerun without new data writes nothing; no
 current result of each key is listed), RN-31 (the events carry the request correlation id),
 RN-40 (``reference_date`` is a strict ``YYYY-MM-DD`` date), RN-41 (strict JSON body of at most
 64 KiB, no repeated keys, ``application/json``, no query parameters; order
-415 -> 413 -> 422) and RN-42 (errors as RFC 9457 Problem Details; the 409 of
-`StaleReconciliationResultError` has a fixed text, without echoing anything; a
-`DateOutOfRangeError` of the engine is a generic 500, pending in ADR-0016).
+415 -> 413 -> 422; dates between 1900-01-01 and 2999-12-31) and RN-42 (errors as RFC 9457
+Problem Details; the 409 of `StaleReconciliationResultError` has a fixed text, without
+echoing anything). RN-13/RN-17: a stored key whose expected date leaves the supported date
+range is ``PENDENTE`` alone, and the run goes on (ADR-0019).
 
 The app is the real one from `create_app`; the unit of work, the clock and the identifier
 generator are replaced by fakes (no real clock).
@@ -22,7 +23,7 @@ result TX-2 = 3 (``PENDENTE``, no event).
 
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -262,8 +263,10 @@ def test_rn41_json_media_type_parameters_are_ignored(client: TestClient, content
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("reference_date", ["0001-01-01", "2024-02-29", "9999-12-31"])
-def test_rn40_any_existing_date_is_accepted(client: TestClient, reference_date: str) -> None:
+@pytest.mark.parametrize("reference_date", ["1900-01-01", "2024-02-29", "2999-12-31"])
+def test_rn40_rn41_any_existing_date_of_the_business_range_is_accepted(
+    client: TestClient, reference_date: str
+) -> None:
     # Act
     response = _run(client, reference_date)
     # Assert
@@ -391,6 +394,21 @@ def test_rn22_repeated_idempotency_key_header_is_ignored_on_reconciliations(
             {"reference_date": LAST_DAY, "source": "ACQUIRER_A"},
             "body.source: Extra inputs are not permitted",
             id="unknown-field",
+        ),
+        pytest.param(
+            {"reference_date": "1899-12-31"},
+            "body.reference_date: date must be between 1900-01-01 and 2999-12-31",
+            id="day-before-the-business-range",
+        ),
+        pytest.param(
+            {"reference_date": "3000-01-01"},
+            "body.reference_date: date must be between 1900-01-01 and 2999-12-31",
+            id="day-after-the-business-range",
+        ),
+        pytest.param(
+            {"reference_date": "9999-12-31"},
+            "body.reference_date: date must be between 1900-01-01 and 2999-12-31",
+            id="date-max",
         ),
     ],
 )
@@ -607,16 +625,13 @@ def test_rn30_rn42_stale_result_answers_409_with_a_fixed_text_and_stores_nothing
     assert (_results(uow), _events(uow)) == ((), ())
 
 
-# ================================================================ POST: 500
+# ================================================================ POST: date out of range
 
 
-def test_rn42_date_out_of_range_in_the_engine_answers_a_generic_500_and_stores_nothing(
+def test_rn41_csv_entry_outside_the_business_date_range_is_rejected_at_import(
     client: TestClient, uow: FakeUnitOfWork
 ) -> None:
-    # Arrange: an ordinary D+2 contract and data that would be reconciled, plus ONE entry of
-    # 9999-12-30 imported through the CSV, which accepts it; its expected date 9999-12-30 + 2
-    # days is beyond 9999-12-31, so the engine raises DateOutOfRangeError (ADR-0016)
-    _seed_default(uow)
+    # Act: 9999-12-30 + D+2 would leave the supported date range in the engine (ADR-0019)
     imported = client.post(
         "/batches",
         params={"source": "ACQUIRER_A", "batch_type": "ledger_entries"},
@@ -626,20 +641,44 @@ def test_rn42_date_out_of_range_in_the_engine_answers_a_generic_500_and_stores_n
         ).encode(),
         headers={"Content-Type": "text/csv"},
     )
-    assert imported.status_code == 201
+    # Assert
+    assert imported.status_code == 422
+    assert imported.json()["errors"] == [
+        {
+            "line": 2,
+            "field": "transaction_date",
+            "message": "date must be between 1900-01-01 and 2999-12-31",
+        }
+    ]
+    with uow:
+        assert uow.ledger_entries.list_all() == ()
+
+
+def test_rn13_rn17_stored_entry_whose_expected_date_is_out_of_range_is_pendente_alone(
+    client: TestClient, uow: FakeUnitOfWork
+) -> None:
+    # Arrange: an ordinary D+2 contract and data that are reconciled, plus ONE entry of
+    # 9999-12-30 stored before the RN-41 ceilings; 9999-12-30 + 2 days is beyond 9999-12-31
+    _seed(
+        uow,
+        make_ledger_entry(),
+        make_settlement(),
+        make_ledger_entry(transaction_id="TX-2"),
+        make_ledger_entry(transaction_id=SENSITIVE, transaction_date=date(9999, 12, 30)),
+    )
     # Act
     with structlog.testing.capture_logs() as logs:
         response = _run(client)
-    # Assert: generic 500, with the correlation id, nothing echoed and nothing stored
-    problem = _assert_problem(response, 500)
-    assert problem["detail"] == "an unexpected error occurred"
-    assert SENSITIVE not in response.text
-    assert "9999" not in response.text
-    assert "DateOutOfRangeError" not in response.text
-    (error_log,) = [log for log in logs if log["event"] == "unhandled_error"]
-    assert error_log["correlation_id"] == response.headers["x-correlation-id"]
-    assert error_log["error_type"] == "conciliacao.domain.errors.DateOutOfRangeError"
-    assert (_results(uow), _events(uow)) == ((), ())
+    # Assert: 200; that key alone is PENDENTE, the others are classified as usual
+    assert response.status_code == 200
+    assert response.json() == [
+        _key(SENSITIVE, "PENDENTE", "CREATED"),
+        _key("TX-1", "CONCILIADO", "CREATED"),
+        _key("TX-2", "PENDENTE", "CREATED"),
+    ]
+    stored = {result.key.transaction_id: result for result in _results(uow)}
+    assert (stored[SENSITIVE].status.value, stored[SENSITIVE].discrepancies) == ("PENDENTE", ())
+    assert [log for log in logs if log["event"] == "unhandled_error"] == []
 
 
 # ================================================================ POST: OpenAPI

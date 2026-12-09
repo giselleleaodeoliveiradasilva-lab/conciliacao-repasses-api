@@ -200,11 +200,52 @@ def test_rn41_iso_date_rejects_other_formats(text: str) -> None:
     assert error.value.reason == "date must be in the format YYYY-MM-DD"
 
 
-@pytest.mark.parametrize("text", ["2026-02-29", "2026-13-01", "2026-00-10"])
+@pytest.mark.parametrize("text", ["2026-02-29", "2026-13-01", "2026-00-10", "0000-01-01"])
 def test_rn41_iso_date_that_does_not_exist_is_rejected(text: str) -> None:
     # Act / Assert
     with pytest.raises(InvalidInputFormatError) as error:
         parse_iso_date(text)
+    assert error.value.reason == "date does not exist"
+
+
+DATE_RANGE = "date must be between 1900-01-01 and 2999-12-31"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1900-01-01", date(1900, 1, 1)),  # first day of the range (included)
+        ("2999-12-31", date(2999, 12, 31)),  # last day of the range (included)
+        ("2000-02-29", date(2000, 2, 29)),
+    ],
+)
+def test_rn41_iso_date_inside_the_business_range_is_accepted(text: str, expected: date) -> None:
+    # Act / Assert
+    assert parse_iso_date(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1899-12-31",  # one day before the range
+        "3000-01-01",  # one day after the range
+        "0001-01-01",  # date.min
+        "9999-12-31",  # date.max
+        "9999-12-30",
+    ],
+)
+def test_rn41_iso_date_outside_the_business_range_is_rejected_without_echo(text: str) -> None:
+    # Act / Assert
+    with pytest.raises(InvalidInputFormatError) as error:
+        parse_iso_date(text)
+    assert error.value.reason == DATE_RANGE
+    assert text not in str(error.value)
+
+
+def test_rn41_date_that_does_not_exist_outside_the_range_reports_nonexistence() -> None:
+    # Act / Assert: existence is checked first (3000-02-29 does not exist)
+    with pytest.raises(InvalidInputFormatError) as error:
+        parse_iso_date("3000-02-29")
     assert error.value.reason == "date does not exist"
 
 

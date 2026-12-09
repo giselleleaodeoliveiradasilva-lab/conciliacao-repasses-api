@@ -742,6 +742,9 @@ def test_rn21_duplicate_settlement_error_propagates() -> None:
         run(settlements=[make_settlement(), make_settlement()])
 
 
+# ================================================================ expected date out of range
+
+
 @pytest.mark.parametrize(
     ("entries", "settlements"),
     [
@@ -749,14 +752,114 @@ def test_rn21_duplicate_settlement_error_propagates() -> None:
         pytest.param([make_ledger_entry()], [], id="ledger-only"),
     ],
 )
-def test_rn17_date_out_of_range_error_propagates(
+def test_rn13_rn17_huge_term_makes_the_key_pendente_without_discrepancies(
     entries: list[LedgerEntry], settlements: list[Settlement]
 ) -> None:
-    # Arrange: an absurd term pushes the expected date beyond year 9999.
+    # Arrange: an absurd term pushes the expected date beyond year 9999
     contract = make_contract(settlement_days=10_000_000)
-    # Act / Assert
-    with pytest.raises(DateOutOfRangeError):
-        run(entries=entries, settlements=settlements, contracts=[contract])
+    # Act
+    (result,) = run(entries=entries, settlements=settlements, contracts=[contract])
+    # Assert
+    assert (result.status, result.discrepancies) == (PENDENTE, ())
+
+
+@pytest.mark.parametrize(
+    ("transaction_date", "settlement_days"),
+    [
+        pytest.param(date(9999, 12, 30), 2, id="one-day-beyond-date-max"),
+        pytest.param(date(9999, 12, 31), 1, id="last-day-plus-one"),
+        pytest.param(date(2026, 3, 10), 10**12, id="beyond-the-timedelta-range"),
+    ],
+)
+def test_rn13_rn17_ledger_orphan_with_expected_date_out_of_range_is_pendente(
+    transaction_date: date, settlement_days: int
+) -> None:
+    # Arrange
+    entry = make_ledger_entry(transaction_date=transaction_date)
+    contract = make_contract(settlement_days=settlement_days, valid_from=date(2026, 1, 1))
+    # Act: whatever the reference date, the window cannot be computed
+    (result,) = run(entries=[entry], contracts=[contract], reference_date=date.max)
+    # Assert
+    assert (result.status, result.discrepancies) == (PENDENTE, ())
+
+
+def test_rn13_rn17_expected_date_exactly_on_date_max_is_still_computed() -> None:
+    # Arrange: 9999-12-29 + D+2 = 9999-12-31, the last representable date (in range)
+    entry = make_ledger_entry(transaction_date=date(9999, 12, 29))
+    settlement = make_settlement(settlement_date=date(2026, 3, 12))
+    # Act
+    (result,) = run(entries=[entry], settlements=[settlement])
+    # Assert: computed normally, so the far-away settlement date is a PRAZO discrepancy
+    assert (result.status, result.discrepancies) == (DIVERGENTE, (PRAZO,))
+
+
+def test_rn13_rn15_pair_with_expected_date_out_of_range_records_no_discrepancy_at_all() -> None:
+    # Arrange: the currency and the amount would be MOEDA (USD vs BRL) on their own
+    entry = make_ledger_entry(transaction_date=date(9999, 12, 31))
+    settlement = make_settlement(net_amount=usd("1.00"))
+    # Act
+    (result,) = run(entries=[entry], settlements=[settlement])
+    # Assert: PENDENTE without MOEDA nor any other discrepancy (RN-13 exception to RN-15)
+    assert (result.status, result.discrepancies) == (PENDENTE, ())
+    assert result.ledger_entry == entry
+    assert result.settlements == (settlement,)
+
+
+def test_rn13_rn14_duplicate_group_stays_duplicado_with_an_out_of_range_entry() -> None:
+    # Arrange: DUPLICADO never computes dates and keeps the top precedence (RN-15)
+    entry = make_ledger_entry(transaction_date=date(9999, 12, 31))
+    settlements = [make_settlement(settlement_id="S-1"), make_settlement(settlement_id="S-2")]
+    # Act
+    (result,) = run(entries=[entry], settlements=settlements)
+    # Assert
+    assert (result.status, result.discrepancies) == (DUPLICADO, (DUPLICIDADE,))
+
+
+def test_rn13_rn16_out_of_range_key_does_not_stop_the_other_keys() -> None:
+    # Arrange: TX-0 is out of range; TX-1 is the default CONCILIADO pair; TX-2 an orphan
+    # entry whose window [.., 2026-03-13] expired on 2026-03-14
+    entries = [
+        make_ledger_entry(transaction_id="TX-0", transaction_date=date(9999, 12, 30)),
+        make_ledger_entry(),
+        make_ledger_entry(transaction_id="TX-2"),
+    ]
+    # Act
+    results = run(
+        entries=entries, settlements=[make_settlement()], reference_date=date(2026, 3, 14)
+    )
+    # Assert
+    assert [(r.key.transaction_id, r.status, r.discrepancies) for r in results] == [
+        ("TX-0", PENDENTE, ()),
+        ("TX-1", CONCILIADO, ()),
+        ("TX-2", DIVERGENTE, (ORFAO_INTERNO,)),
+    ]
+
+
+class _AlwaysOutOfRangeCalendar:
+    """Calendar whose `add_days` always leaves the supported range (any future calendar)."""
+
+    def add_days(self, start: date, days: int) -> date:
+        raise DateOutOfRangeError("out of range")
+
+    def days_between(self, start: date, end: date) -> int:
+        return (end - start).days
+
+
+def test_rn13_rn17_out_of_range_from_any_calendar_is_isolated_per_key() -> None:
+    # Arrange: a settlement orphan does not call add_days and is classified as usual
+    orphan = make_settlement(transaction_id="TX-9", settlement_date=date(2026, 3, 1))
+    # Act
+    results = run(
+        entries=[make_ledger_entry()],
+        settlements=[make_settlement(), orphan],
+        calendar=_AlwaysOutOfRangeCalendar(),
+        reference_date=date(2026, 3, 12),
+    )
+    # Assert: TX-9 waited 1 day (tolerance) after 2026-03-01: expired, ORFAO_EXTERNO
+    assert [(r.key.transaction_id, r.status, r.discrepancies) for r in results] == [
+        ("TX-1", PENDENTE, ()),
+        ("TX-9", DIVERGENTE, (ORFAO_EXTERNO,)),
+    ]
 
 
 # ================================================================ properties (hypothesis)
@@ -894,3 +997,41 @@ def test_rn11_rn12_rn15_property_pair_discrepancies_follow_each_condition(
     assert (VALOR in result.discrepancies) is (amount_differs and not currency_differs)
     expected_status = DIVERGENTE if result.discrepancies else CONCILIADO
     assert result.status is expected_status
+
+
+@given(
+    transaction_date=st.dates(),
+    settlement_date=st.dates(),
+    reference_date=st.dates(),
+    settlement_days=st.integers(0, 10**12),
+    tolerance=st.integers(0, 10**12),
+    with_settlement=st.booleans(),
+)
+def test_rn13_rn17_property_engine_never_raises_date_out_of_range(
+    transaction_date: date,
+    settlement_date: date,
+    reference_date: date,
+    settlement_days: int,
+    tolerance: int,
+    with_settlement: bool,
+) -> None:
+    # Arrange: a contract valid on every date, any term, any dates of the `date` range
+    contract = make_contract(
+        settlement_days=settlement_days,
+        date_tolerance_days=tolerance,
+        valid_from=date.min,
+    )
+    entry = make_ledger_entry(transaction_date=transaction_date)
+    settlements = [make_settlement(settlement_date=settlement_date)] if with_settlement else []
+    # Oracle independent of the calendar: the expected date fits iff its ordinal does
+    fits = transaction_date.toordinal() + settlement_days <= date.max.toordinal()
+    # Act: never raises
+    (result,) = run(
+        entries=[entry],
+        settlements=settlements,
+        contracts=[contract],
+        reference_date=reference_date,
+    )
+    # Assert: out of range -> PENDENTE without discrepancies (RN-13)
+    if not fits:
+        assert (result.status, result.discrepancies) == (PENDENTE, ())

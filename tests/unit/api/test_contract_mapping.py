@@ -123,8 +123,8 @@ def test_rn04_fee_rate_in_the_strict_format_is_accepted(text: str, expected: str
     assert to_contract(_validate(_body(fee_rate=text))).fee_rate == Decimal(expected)
 
 
-@pytest.mark.parametrize("days", [0, 1, 365, 2_147_483_647])
-def test_rn17_day_counts_of_zero_or_more_are_accepted(days: int) -> None:
+@pytest.mark.parametrize("days", [0, 1, 365, 3_650])
+def test_rn17_rn41_day_counts_from_zero_to_the_business_ceiling_are_accepted(days: int) -> None:
     # Act
     contract = to_contract(_validate(_body(settlement_days=days, date_tolerance_days=days)))
     # Assert
@@ -238,13 +238,15 @@ def test_rn17_negative_day_counts_are_rejected(field: str) -> None:
 
 
 @pytest.mark.parametrize("field", ["settlement_days", "date_tolerance_days"])
-@pytest.mark.parametrize("value", [2_147_483_648, 2**63])
-def test_rn17_rn41_day_counts_above_the_integer_column_are_rejected(field: str, value: int) -> None:
-    # Act: the column is a PostgreSQL INTEGER (int4); its maximum is 2147483647
+@pytest.mark.parametrize("value", [3_651, 2_147_483_648, 2**63])
+def test_rn17_rn41_day_counts_above_the_business_ceiling_are_rejected(
+    field: str, value: int
+) -> None:
+    # Act: the business ceiling is 3650 days (RN-41)
     errors = _errors(_body(**{field: value}))
     # Assert
     assert [(tuple(e["loc"]), e["msg"]) for e in errors] == [
-        ((field,), "Input should be less than or equal to 2147483647")
+        ((field,), "Input should be less than or equal to 3650")
     ]
 
 
@@ -279,6 +281,16 @@ def test_rn40_rn41_dates_in_other_formats_are_rejected(field: str, text: str) ->
 def test_rn40_rn41_numeric_timestamps_are_rejected(field: str, value: object) -> None:
     # Act / Assert
     assert _single_error(_body(**{field: value})) == ((field,), "Input should be a valid string")
+
+
+@pytest.mark.parametrize("field", ["valid_from", "valid_until"])
+@pytest.mark.parametrize("text", ["1899-12-31", "3000-01-01"])
+def test_rn41_dates_outside_the_business_range_are_rejected(field: str, text: str) -> None:
+    # Act / Assert
+    assert _single_error(_body(**{field: text})) == (
+        (field,),
+        "date must be between 1900-01-01 and 2999-12-31",
+    )
 
 
 def test_rn41_date_that_does_not_exist_is_rejected() -> None:

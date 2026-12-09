@@ -19,6 +19,7 @@ from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import (
     AmbiguousContractError,
     ContractNotFoundError,
+    DateOutOfRangeError,
     NonPositiveNetAmountError,
 )
 from conciliacao.domain.matching import MatchGroup, MatchKey, MatchShape, match_by_key
@@ -94,8 +95,10 @@ def reconcile(
     - settlement only: same with ``settlement_date + tolerance`` and the contract active
       on the settlement date, then `ORFAO_EXTERNO` (RN-13).
 
-    A group whose contract is not found or is ambiguous is `PENDENTE` (RN-06). Results are
-    ordered by key and do not depend on input order (RN-16).
+    A group whose contract is not found or is ambiguous is `PENDENTE` (RN-06). A group (other
+    than `DUPLICADO`) whose date computation leaves the supported date range is `PENDENTE`
+    without discrepancies, and the other keys are classified as usual (RN-13, ADR-0019).
+    Results are ordered by key and do not depend on input order (RN-16).
 
     `reference_date` must be a plain `date` (RN-40; `datetime` is not accepted). It is not
     validated here: that check is the responsibility of the caller (application/boundary).
@@ -103,7 +106,6 @@ def reconcile(
     Raises:
         DuplicateLedgerEntryError: If two ledger entries share a key (from `match_by_key`).
         DuplicateSettlementError: If a `settlement_id` repeats within a key (idem).
-        DateOutOfRangeError: If a date computation leaves the supported date range.
     """
     # Materialized once: contracts are looked up for every group.
     all_contracts = tuple(contracts)
@@ -126,14 +128,13 @@ def _classify(
     if group.shape is MatchShape.MULTIPLE_SETTLEMENTS:
         # RN-14: checked first (top precedence, RN-15); nothing else is evaluated.
         status, discrepancies = ReconciliationStatus.DUPLICADO, {DiscrepancyType.DUPLICIDADE}
-    elif entry is None:  # SETTLEMENT_ONLY
-        status, discrepancies = _classify_settlement_orphan(
-            group.settlements[0], contracts, calendar, reference_date
-        )
-    elif not group.settlements:  # LEDGER_ONLY
-        status, discrepancies = _classify_ledger_orphan(entry, contracts, calendar, reference_date)
-    else:  # PAIR
-        status, discrepancies = _classify_pair(entry, group.settlements[0], contracts, calendar)
+    else:
+        try:
+            status, discrepancies = _classify_single(group, contracts, calendar, reference_date)
+        except DateOutOfRangeError:
+            # RN-13 (ADR-0019): the expected date cannot be computed; the key alone is
+            # PENDENTE without any discrepancy and the run goes on with the other keys.
+            status, discrepancies = ReconciliationStatus.PENDENTE, set()
     return ReconciliationResult(
         key=group.key,
         status=status,
@@ -141,6 +142,27 @@ def _classify(
         ledger_entry=entry,
         settlements=group.settlements,
     )
+
+
+def _classify_single(
+    group: MatchGroup,
+    contracts: tuple[Contract, ...],
+    calendar: SettlementCalendar,
+    reference_date: date,
+) -> tuple[ReconciliationStatus, set[DiscrepancyType]]:
+    """Classify a group with at most one settlement (pair or orphan).
+
+    Raises:
+        DateOutOfRangeError: If a date computation leaves the supported date range.
+    """
+    entry = group.ledger_entry
+    if entry is None:  # SETTLEMENT_ONLY
+        return _classify_settlement_orphan(
+            group.settlements[0], contracts, calendar, reference_date
+        )
+    if not group.settlements:  # LEDGER_ONLY
+        return _classify_ledger_orphan(entry, contracts, calendar, reference_date)
+    return _classify_pair(entry, group.settlements[0], contracts, calendar)  # PAIR
 
 
 def _find_contract(contracts: tuple[Contract, ...], source: str, day: date) -> Contract | None:

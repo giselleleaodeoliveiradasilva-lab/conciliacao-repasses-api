@@ -87,14 +87,14 @@ Um par é `CONCILIADO` quando **todas** as condições valem:
 4. A data de liquidação está dentro da janela `[data_prevista − tolerancia_dias, data_prevista + tolerancia_dias]` (RN-17).
 
 - Se o valor líquido esperado do par não puder ser calculado por resultar `≤ 0` (`NonPositiveNetAmountError`, RN-04), o par é classificado como **`PENDENTE`** — nunca conciliado automaticamente — e a execução não é interrompida.
-  - Se, além disso, a data de liquidação estiver fora da janela, prevalece a precedência da RN-15: o par é **`DIVERGENTE`** com `PRAZO` (a condição de `DIVERGENTE` é satisfeita antes da de `PENDENTE`).
+  - Se, além disso, a data de liquidação estiver fora da janela, prevalece a precedência da RN-15: o par é **`DIVERGENTE`** com `PRAZO` (a condição de `DIVERGENTE` é satisfeita antes da de `PENDENTE`), exceto RN-13 (data prevista fora da faixa).
 
 ### RN-12 — `DIVERGENTE`
 Um item é `DIVERGENTE` quando:
 - existe par 1:1, mas a moeda difere (`MOEDA`), o valor difere (`VALOR`) e/ou a data está fora da janela (`PRAZO`); **ou**
 - é órfão e a janela de espera expirou (RN-13): `ORFAO_INTERNO` (lançamento sem liquidação) ou `ORFAO_EXTERNO` (liquidação sem lançamento).
 
-**Todos** os tipos de divergência encontrados são registrados, não apenas o primeiro.
+**Todos** os tipos de divergência encontrados são registrados, não apenas o primeiro, exceto RN-13 (data prevista fora da faixa).
 
 - `MOEDA` é registrada quando a moeda da liquidação ou a do valor bruto do lançamento interno difere da moeda do contrato. Nesse caso o valor **não** é comparado (não se registra `VALOR`), mas o prazo continua sendo verificado (`PRAZO`).
 
@@ -105,6 +105,8 @@ Um item sem contraparte permanece `PENDENTE` enquanto sua janela de espera não 
   - Como a liquidação órfã não tem data de transação, `tolerancia_dias` vem do contrato vigente da origem na **data de liquidação** (RN-06).
 
 Expirada a janela, o item passa a `DIVERGENTE` (RN-12).
+
+- **Data prevista fora da faixa suportada:** se o cálculo da `data_prevista` de uma chave (RN-17) sair da faixa de datas que o sistema representa (`DateOutOfRangeError`; por exemplo, uma data de transação perto de 9999-12-31 ou um prazo enorme gravados antes dos tetos da RN-41), a chave é classificada como **`PENDENTE` sem nenhuma divergência registrada**, sejam quais forem as demais condições do par (moeda, valor, prazo). O problema fica isolado na chave: a execução não é interrompida e as demais chaves são classificadas normalmente. O grupo `DUPLICADO` (RN-14) não calcula datas e não é afetado. Ver [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md).
 
 ### RN-14 — `DUPLICADO` (política conservadora)
 - Se existe **mais de uma liquidação** (diferentes `id_liquidacao`) com a mesma chave `(origem, id_transacao)`, **todo o grupo** — todas essas liquidações e o lançamento interno correspondente, se existir — é marcado `DUPLICADO`, com divergência `DUPLICIDADE`.
@@ -120,13 +122,15 @@ DUPLICADO  >  DIVERGENTE  >  PENDENTE  >  CONCILIADO
 
 O primeiro status cujas condições forem satisfeitas é o resultado.
 
+- Exceção: a chave cuja `data_prevista` não pode ser calculada (RN-13) é `PENDENTE` sem divergências, mesmo que outra condição de `DIVERGENTE` (por exemplo, `MOEDA`) valesse; `DUPLICADO` continua acima de tudo.
+
 ### RN-16 — Determinismo
 - As mesmas entradas, com o mesmo contrato e a mesma `data_referencia`, produzem **sempre** o mesmo resultado.
 - O domínio nunca consulta o relógio do sistema (`datetime.now()`, `date.today()`); o tempo é injetado por uma porta `Clock` ou recebido como parâmetro.
 - A ordem dos resultados é estável (ordenada pela chave).
 
 ### RN-17 — Prazos em dias corridos, com calendário abstraído
-- `data_prevista = data_transacao + prazo_liquidacao_dias` (D+N), definido no contrato.
+- `data_prevista = data_transacao + prazo_liquidacao_dias` (D+N), definido no contrato. Se a soma sair da faixa de datas suportada, a chave é `PENDENTE` sem divergências (RN-13).
 - No MVP, prazos e tolerâncias são contados em **dias corridos**.
 - Todo cálculo de data passa por uma porta `SettlementCalendar` (ex.: `add_days`, `days_between`). A implementação do MVP é `CalendarDaysCalendar`. Uma futura `BusinessDaysCalendar` (dias úteis com feriados) poderá ser adicionada sem alterar o motor de conciliação.
 
@@ -233,7 +237,8 @@ Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) 
 
 ### RN-41 — Validação de entrada
 - No MVP, valores brutos e líquidos de entrada devem ser `> 0` (chargebacks e valores negativos estão fora do escopo). Essa validação é da borda (API/importação), não das entidades de domínio nem de `Money`, que aceita zero e negativos (necessários para diferenças da RN-05).
-- Limite de armazenamento: valores monetários são persistidos como `NUMERIC(18,2)` e taxas como `NUMERIC(9,6)` ([ADR-0002](adr/0002-decimal-e-arredondamento.md)), ou seja, até 16 dígitos inteiros; valores acima disso são rejeitados na borda/persistência com erro explícito, nunca truncados. Prazos em dias do contrato (`settlement_days`, `date_tolerance_days`) são persistidos em `INTEGER` e aceitam de 0 a 2.147.483.647; acima disso, a API responde `422` na borda, antes do banco (não há teto de negócio menor).
+- Limite de armazenamento: valores monetários são persistidos como `NUMERIC(18,2)` e taxas como `NUMERIC(9,6)` ([ADR-0002](adr/0002-decimal-e-arredondamento.md)), ou seja, até 16 dígitos inteiros; valores acima disso são rejeitados na borda/persistência com erro explícito, nunca truncados. Prazos em dias do contrato (`settlement_days`, `date_tolerance_days`) aceitam de **0 a 3.650 dias** (inclusive); fora disso, a API responde `422` na borda, antes do banco, sem ecoar o valor. São persistidos em `INTEGER`.
+- Datas de negócio de entrada ficam entre **1900-01-01 e 2999-12-31** (inclusive): `transaction_date` e `settlement_date` do CSV, `valid_from` e `valid_until` do contrato e `reference_date` da conciliação. Fora da faixa, `422` na API e item de `BatchValidationError` no CSV, com mensagem fixa que não ecoa o valor. Registros já gravados fora dessas faixas não são alterados (RN-34) e continuam sendo conciliados; se a `data_prevista` de uma chave não puder ser calculada, vale a RN-13.
 - Campos desconhecidos são rejeitados (`extra="forbid"`).
 - Campos obrigatórios ausentes ou vazios geram erro com indicação do campo e, no CSV, da linha.
 - Arquivos de importação têm tamanho máximo configurável; arquivos maiores são rejeitados antes do processamento.

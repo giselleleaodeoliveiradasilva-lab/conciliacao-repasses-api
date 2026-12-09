@@ -11,7 +11,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from types import TracebackType
-from typing import Protocol, Self
+from typing import Literal, Protocol, Self
 from uuid import UUID
 
 from conciliacao.domain.audit import AuditEvent
@@ -20,6 +20,34 @@ from conciliacao.domain.contract import Contract
 from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.matching import MatchKey
 from conciliacao.domain.stored_result import StoredReconciliationResult
+
+type StoredRecordType = Literal["audit_event", "reconciliation_result"]
+"""Kind of stored record that `UnreadableStoredRecordError` reports."""
+
+
+class UnreadableStoredRecordError(Exception):
+    """A stored row cannot be read as a valid record (RN-42; ADR-0019).
+
+    Raised by the reads of the repositories (`AuditEventRepository.list_all`,
+    `ReconciliationResultRepository.list_all` and `find_by_id`) when a row changed outside
+    the application (e.g. directly in the database) passes the database checks but not the
+    domain validation, or cannot even be loaded (an instant or date that Python does not
+    represent). Defined here, in the contract of the ports, because the infrastructure
+    raises it and the API maps it, and the API cannot import the infrastructure.
+
+    The message names only the kind and the id of the row, never its content; the error of
+    the domain that refused the row, if any, is chained as ``__cause__``.
+
+    Attributes:
+        record_type: The kind of the row.
+        record_id: Its identifier (``event_id`` or ``result_id``, ``uuid NOT NULL`` columns,
+            so always readable).
+    """
+
+    def __init__(self, record_type: StoredRecordType, record_id: UUID) -> None:
+        super().__init__(f"stored {record_type} {record_id} cannot be read as a valid record")
+        self.record_type: StoredRecordType = record_type
+        self.record_id = record_id
 
 
 class Clock(Protocol):
@@ -214,11 +242,19 @@ class ReconciliationResultRepository(Protocol):
         """Return the result with `result_id`, current or not, or ``None`` if there is none.
 
         Used by the manual actions, which reference a result by its id (RN-30, ADR-0017).
+
+        Raises:
+            UnreadableStoredRecordError: The row of `result_id` cannot be read as a valid
+                result (ADR-0019).
         """
         ...
 
     def list_all(self) -> tuple[StoredReconciliationResult, ...]:
-        """Return every stored result, in insertion order (deterministic, RN-16)."""
+        """Return every stored result, in insertion order (deterministic, RN-16).
+
+        Raises:
+            UnreadableStoredRecordError: A row cannot be read as a valid result (ADR-0019).
+        """
         ...
 
 
@@ -283,7 +319,12 @@ class AuditEventRepository(Protocol):
         ...
 
     def list_all(self) -> tuple[AuditEvent, ...]:
-        """Return every event in insertion order, which is the chain order (RN-33)."""
+        """Return every event in insertion order, which is the chain order (RN-33).
+
+        Raises:
+            UnreadableStoredRecordError: A row cannot be read as a valid event; the chain
+                verification reads it with `list_for_verification` instead (ADR-0019).
+        """
         ...
 
     def list_for_verification(self) -> tuple[AuditEvent | UnreadableAuditEvent, ...]:

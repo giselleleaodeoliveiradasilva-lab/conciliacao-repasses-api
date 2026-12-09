@@ -28,6 +28,13 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _AMOUNT_LIMIT = Decimal("1E16")
 _ONE = Decimal("1")
 _SURROGATES = range(0xD800, 0xE000)  # U+D800 to U+DFFF
+MIN_BUSINESS_DATE = date(1900, 1, 1)
+"""First business date accepted at the boundary (RN-41, ADR-0019)."""
+MAX_BUSINESS_DATE = date(2999, 12, 31)
+"""Last business date accepted at the boundary (RN-41, ADR-0019)."""
+_DATE_RANGE = (
+    f"date must be between {MIN_BUSINESS_DATE.isoformat()} and {MAX_BUSINESS_DATE.isoformat()}"
+)
 _NUL = "\x00"
 
 
@@ -97,17 +104,23 @@ def parse_iso_date(text: str) -> date:
     """Read a business date written exactly as ``YYYY-MM-DD`` (RN-40, RN-41).
 
     `date.fromisoformat` alone also accepts ``20260310`` and ``2026-W11-2``; the pattern is
-    checked first.
+    checked first. The date must exist and lie in the business range
+    [`MIN_BUSINESS_DATE`, `MAX_BUSINESS_DATE`] (RN-41): every business date of external
+    input (CSV and API) is read here, so the range applies to all of them (ADR-0019).
 
     Raises:
-        InvalidInputFormatError: If the text is not ``YYYY-MM-DD`` or the date does not exist.
+        InvalidInputFormatError: If the text is not ``YYYY-MM-DD``, the date does not exist
+            or it is outside the business range.
     """
     if _DATE.fullmatch(text) is None:
         raise InvalidInputFormatError("date must be in the format YYYY-MM-DD")
     try:
-        return date.fromisoformat(text)
+        day = date.fromisoformat(text)
     except ValueError:
         raise InvalidInputFormatError("date does not exist") from None
+    if not MIN_BUSINESS_DATE <= day <= MAX_BUSINESS_DATE:
+        raise InvalidInputFormatError(_DATE_RANGE)
+    return day
 
 
 def source_problems(source: str) -> tuple[str, ...]:

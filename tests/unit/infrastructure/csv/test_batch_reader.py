@@ -33,6 +33,7 @@ from conciliacao.domain.errors import (
     InvalidBatchError,
     InvalidSettlementError,
 )
+from conciliacao.domain.input_formats import MAX_BUSINESS_DATE, MIN_BUSINESS_DATE
 from conciliacao.domain.money import Money
 from conciliacao.infrastructure.csv.batch_reader import DEFAULT_MAX_BYTES, parse_batch_csv
 from conciliacao.infrastructure.db.models import MONEY
@@ -1157,15 +1158,36 @@ def test_rn40_rn41_date_that_does_not_exist_is_rejected(value: str) -> None:
     ("value", "expected"),
     [
         ("2024-02-29", date(2024, 2, 29)),
-        ("0001-01-01", date(1, 1, 1)),
-        ("9999-12-31", date(9999, 12, 31)),
+        ("1900-01-01", date(1900, 1, 1)),  # first day of the business range (RN-41)
+        ("2999-12-31", date(2999, 12, 31)),  # last day of the business range (RN-41)
     ],
 )
-def test_rn40_valid_iso_dates_are_read(value: str, expected: date) -> None:
+def test_rn40_rn41_valid_iso_dates_inside_the_business_range_are_read(
+    value: str, expected: date
+) -> None:
     # Act
     parsed = _ledger(_csv(LEDGER_HEADER, f"TX-1,{value},100.00,BRL"))
     # Assert
     assert parsed.records == (make_ledger_entry(transaction_date=expected),)
+
+
+DATE_RANGE = "date must be between 1900-01-01 and 2999-12-31"
+
+
+@pytest.mark.parametrize("value", ["1899-12-31", "3000-01-01", "0001-01-01", "9999-12-30"])
+def test_rn41_transaction_date_outside_the_business_range_is_a_batch_issue(value: str) -> None:
+    # Act / Assert: line and field, a fixed message without the value
+    assert _ledger_issue(f"TX-1,{value},100.00,BRL") == BatchValidationIssue(
+        2, "transaction_date", DATE_RANGE
+    )
+
+
+@pytest.mark.parametrize("value", ["1899-12-31", "3000-01-01"])
+def test_rn41_settlement_date_outside_the_business_range_is_a_batch_issue(value: str) -> None:
+    # Act / Assert
+    assert _issues(
+        _csv(SETTLEMENT_HEADER, f"TX-1,ST-1,{value},97.51,BRL,"), BatchType.SETTLEMENTS
+    ) == (BatchValidationIssue(2, "settlement_date", DATE_RANGE),)
 
 
 def test_rn40_settlement_date_is_validated() -> None:
@@ -1286,6 +1308,8 @@ _amounts = st.decimals(
     allow_infinity=False,
 )
 _currencies = st.from_regex(r"[A-Z]{3}", fullmatch=True)
+# Business dates accepted at the boundary (RN-41): 1900-01-01 to 2999-12-31.
+_business_dates = st.dates(min_value=MIN_BUSINESS_DATE, max_value=MAX_BUSINESS_DATE)
 
 
 @st.composite
@@ -1298,7 +1322,7 @@ def _ledger_batches(draw: st.DrawFn) -> tuple[str, list[LedgerEntry]]:
                 LedgerEntry,
                 source=st.just(source),
                 transaction_id=_ids,
-                transaction_date=st.dates(),
+                transaction_date=_business_dates,
                 gross_amount=st.builds(Money, _amounts, st.just(currency)),
             ),
             min_size=1,
@@ -1319,7 +1343,7 @@ def _settlement_batches(draw: st.DrawFn) -> tuple[str, list[Settlement]]:
                 source=st.just(source),
                 transaction_id=_ids,
                 settlement_id=_ids,
-                settlement_date=st.dates(),
+                settlement_date=_business_dates,
                 net_amount=st.builds(Money, _amounts, st.just(currency)),
                 gross_amount=st.none() | st.builds(Money, _amounts, st.just(currency)),
             ),

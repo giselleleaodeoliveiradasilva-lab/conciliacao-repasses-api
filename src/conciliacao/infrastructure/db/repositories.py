@@ -43,11 +43,12 @@ text collation (ADR-0008 item 1). The reconciliation engine sorts by key anyway 
 """
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import Any  # only for SQLAlchemy generics of untyped column lists (below)
 from uuid import UUID
 
 from psycopg.errors import UniqueViolation
-from sqlalchemy import DateTime, case, func, select, update
+from sqlalchemy import ColumnElement, DateTime, Select, case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.inspection import inspect
@@ -57,6 +58,7 @@ from conciliacao.application.ports import (
     IdempotencyRecord,
     StoredResponse,
     UnreadableAuditEvent,
+    UnreadableStoredRecordError,
 )
 from conciliacao.domain.audit import AuditEvent
 from conciliacao.domain.batch import Batch
@@ -65,6 +67,7 @@ from conciliacao.domain.entities import LedgerEntry, Settlement
 from conciliacao.domain.errors import (
     ConflictingRecordError,
     InvalidAuditEventError,
+    InvalidReconciliationResultError,
     StaleReconciliationResultError,
 )
 from conciliacao.domain.matching import MatchKey
@@ -401,20 +404,57 @@ class SqlAlchemyReconciliationResultRepository(_SessionRepository):
         return None if model is None else stored_result_from_model(model)
 
     def find_by_id(self, result_id: UUID) -> StoredReconciliationResult | None:
-        """Return the result with `result_id` (``UNIQUE (result_id)``), or ``None``."""
-        model = self._session.scalars(
-            select(ReconciliationResultModel).where(
-                ReconciliationResultModel.result_id == result_id
-            )
+        """Return the result with `result_id` (``UNIQUE (result_id)``), or ``None``.
+
+        Read safely, as `list_all` (ADR-0019).
+
+        Raises:
+            UnreadableStoredRecordError: The row cannot be read as a valid result.
+        """
+        row = self._session.execute(
+            _readable_results().where(ReconciliationResultModel.result_id == result_id)
         ).one_or_none()
-        return None if model is None else stored_result_from_model(model)
+        return None if row is None else _readable_result(dict(row._mapping))
 
     def list_all(self) -> tuple[StoredReconciliationResult, ...]:
-        """Return every stored result in insertion order."""
-        models = self._session.scalars(
-            select(ReconciliationResultModel).order_by(ReconciliationResultModel.id)
-        )
-        return tuple(stored_result_from_model(model) for model in models)
+        """Return every stored result in insertion order.
+
+        ``reference_date`` is read only when Python can represent it (years 1 to 9999);
+        otherwise (``'infinity'``, ``'-infinity'``, year 10000 or later, before year 1) it
+        is read as ``NULL``, so the driver never fails on the row and the domain refuses it.
+
+        Raises:
+            UnreadableStoredRecordError: A row cannot be read as a valid result (ADR-0019).
+        """
+        rows = self._session.execute(_readable_results().order_by(ReconciliationResultModel.id))
+        return tuple(_readable_result(dict(row._mapping)) for row in rows)
+
+
+# `Any`: the row type of a select over a runtime list of columns cannot be spelled out;
+# rows are read by name (`row._mapping`) and rebuilt through the domain, which validates.
+def _readable_results() -> Select[Any]:
+    """Columns of ``reconciliation_results``, with ``reference_date`` read only when valid."""
+    day = ReconciliationResultModel.reference_date
+    readable_day = case((day.between(date.min, date.max), day), else_=None)
+    return select(
+        *_columns_except(ReconciliationResultModel, "reference_date"),
+        readable_day.label("reference_date"),
+    )
+
+
+def _readable_result(values: dict[str, object]) -> StoredReconciliationResult:
+    """Rebuild the result of a row of `_readable_results`, or raise (ADR-0019)."""
+    model = ReconciliationResultModel(**values)
+    try:
+        return stored_result_from_model(model)
+    except InvalidReconciliationResultError as error:
+        raise UnreadableStoredRecordError("reconciliation_result", model.result_id) from error
+
+
+# `Any`: `Table.c` mixes columns of different Python types (UUID, str, date, ...).
+def _columns_except(model: type[Base], name: str) -> list[ColumnElement[Any]]:
+    """Every column of `model` but the surrogate ``id`` and `name` (selected apart)."""
+    return [column for column in model.__table__.c if column.key not in {"id", name}]
 
 
 def _violates_linear_history(error: IntegrityError) -> bool:
@@ -459,9 +499,20 @@ class SqlAlchemyAuditEventRepository(_SessionRepository):
         self._session.flush()
 
     def list_all(self) -> tuple[AuditEvent, ...]:
-        """Return every event in insertion order, the chain order (RN-33)."""
-        models = self._session.scalars(select(AuditEventModel).order_by(AuditEventModel.id))
-        return tuple(audit_event_from_model(model) for model in models)
+        """Return every event in insertion order, the chain order (RN-33).
+
+        Read as `list_for_verification` reads, but a row that cannot be read as a valid
+        event is raised instead of returned (ADR-0019).
+
+        Raises:
+            UnreadableStoredRecordError: A row cannot be read as a valid event.
+        """
+        readable: list[AuditEvent] = []
+        for event in self.list_for_verification():
+            if isinstance(event, UnreadableAuditEvent):
+                raise UnreadableStoredRecordError("audit_event", event.event_id)
+            readable.append(event)
+        return tuple(readable)
 
     def list_for_verification(self) -> tuple[AuditEvent | UnreadableAuditEvent, ...]:
         """Return every event in chain order; unreadable rows as `UnreadableAuditEvent`.
@@ -481,13 +532,11 @@ class SqlAlchemyAuditEventRepository(_SessionRepository):
             ),
             else_=None,
         )
-        columns = [
-            column
-            for column in AuditEventModel.__table__.c
-            if column.key not in {"id", "occurred_at"}
-        ]
         rows = self._session.execute(
-            select(*columns, utc_instant.label("occurred_at")).order_by(AuditEventModel.id)
+            select(
+                *_columns_except(AuditEventModel, "occurred_at"),
+                utc_instant.label("occurred_at"),
+            ).order_by(AuditEventModel.id)
         )
         return tuple(_event_or_unreadable(dict(row._mapping)) for row in rows)
 

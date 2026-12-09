@@ -98,8 +98,8 @@ As tabelas `reconciliation_results` e `audit_events` são append-only (RN-32): u
 
 ### Layout dos arquivos CSV de lote
 
-UTF-8 (BOM opcional), cabeçalho obrigatório, separador `,`, aspas RFC 4180, datas `AAAA-MM-DD`,
-valores com ponto decimal e até 2 casas (`1500`, `1500.5`, `1500.50`), sempre `> 0`. A origem não é
+UTF-8 (BOM opcional), cabeçalho obrigatório, separador `,`, aspas RFC 4180, datas `AAAA-MM-DD`
+entre 1900-01-01 e 2999-12-31, valores com ponto decimal e até 2 casas (`1500`, `1500.5`, `1500.50`), sempre `> 0`. A origem não é
 coluna: é informada na importação. As colunas podem vir em qualquer ordem (RN-41).
 
 Liquidações (`gross_amount` é opcional, como coluna ou como campo vazio):
@@ -179,12 +179,17 @@ Erros seguem a RFC 9457 (`application/problem+json`, com `type`, `title`, `statu
 `instance`) e nunca repetem o conteúdo do arquivo. Toda resposta traz `X-Correlation-ID`, um UUID novo
 por requisição (um valor enviado pelo cliente é ignorado), que também aparece nos logs JSON. Um erro
 inesperado responde `500` genérico, sem detalhes internos, e fica no log com esse identificador.
+Uma linha gravada que não pode ser lida como registro válido (adulteração direta no banco) responde
+`500` com texto próprio e fixo (`a stored record could not be read as a valid record; nothing was
+changed`), sem nada da linha; o log registra só o tipo e o id dela (`unreadable_stored_record`,
+[ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md)).
 A documentação interativa fica em `http://127.0.0.1:8000/docs`.
 
 Cadastrar um contrato (`POST /contracts`): corpo JSON com `Content-Type: application/json`, sem
 parâmetros de query. Valores e taxa vão como **string** (número JSON é rejeitado); a taxa tem até 6
 casas e `0 ≤ taxa < 1`; `amount_tolerance` é opcional (omitida, vale `0.00`); `valid_until` é
-obrigatório, com `null` para vigência indeterminada.
+obrigatório, com `null` para vigência indeterminada. Datas entre 1900-01-01 e 2999-12-31;
+`settlement_days` e `date_tolerance_days` de 0 a 3650 (RN-41).
 
 ```bash
 curl -i -X POST "http://127.0.0.1:8000/contracts" \
@@ -221,7 +226,7 @@ content-type: application/json
 | Contrato válido (inclusive duplicado ou com vigência sobreposta) | `201` |
 | Corpo acima de 64 KiB (com ou sem `Content-Length`) | `413` |
 | `Content-Type` diferente de `application/json` (inclusive outros `+json`) | `415` |
-| JSON inválido, chave repetida, campo desconhecido, ausente ou fora do formato, prazo acima de 2147483647, moeda fora de `^[A-Z]{3}$`, qualquer parâmetro de query | `422` |
+| JSON inválido, chave repetida, campo desconhecido, ausente ou fora do formato, data fora de 1900-01-01 a 2999-12-31, prazo ou tolerância acima de 3650 dias, moeda fora de `^[A-Z]{3}$`, qualquer parâmetro de query | `422` |
 
 A ordem é `415` → `413` → `422`. Os `422` citam o campo (nomes longos cortados em 64 caracteres,
 caracteres de controle escapados), nunca o valor enviado. `GET /contracts` com qualquer parâmetro de
@@ -296,7 +301,11 @@ x-correlation-id: 2c7d9e14-8a3b-4f61-9d0e-5b6a7c8d9e0f
 | Outra transação gravou um resultado durante a execução; nada foi gravado, pode repetir (o `detail` é o texto neutro único das rotas de resultado) | `409` |
 | Corpo acima de 64 KiB | `413` |
 | `Content-Type` diferente de `application/json` | `415` |
-| JSON inválido, chave repetida, campo desconhecido, `reference_date` ausente, nula, fora de `AAAA-MM-DD` ou inexistente, qualquer parâmetro de query | `422` |
+| JSON inválido, chave repetida, campo desconhecido, `reference_date` ausente, nula, fora de `AAAA-MM-DD`, inexistente ou fora de 1900-01-01 a 2999-12-31, qualquer parâmetro de query | `422` |
+
+Uma chave cuja data prevista não pode ser calculada (por exemplo, dados gravados antes dos limites
+de datas e prazos da RN-41) fica `PENDENTE` sem divergências, e as demais chaves seguem normalmente
+(RN-13, [ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md)).
 
 A rota **não** usa `Idempotency-Key` (não está entre as rotas da RN-22): o cabeçalho é
 ignorado. Repetir a mesma execução é seguro: sem dados novos, nada é gravado (RN-23). Os eventos de

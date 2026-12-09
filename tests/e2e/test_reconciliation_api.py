@@ -229,19 +229,11 @@ def test_rn33_unreadable_row_appears_as_invalid_content_through_http(
     }
 
 
-@pytest.mark.usefixtures("seeded")
-def test_rn42_listing_with_an_unreadable_row_answers_a_generic_500(
-    client: TestClient, engine: Engine
-) -> None:
-    # Arrange: the same unreadable row; ListAuditEvents still reads by `list_all`, which
-    # raises (pending in ADR-0016), while the verification points at it
-    _run(client, LAST_DAY)
-    _tamper(engine, "UPDATE audit_events SET occurred_at = 'infinity' WHERE event_id = :id", id=ID2)
-    counts = (_count(engine, "reconciliation_results"), _count(engine, "audit_events"))
-    # Act
-    with structlog.testing.capture_logs() as logs:
-        response = client.get("/audit-events")
-    # Assert: generic Problem Details 500 with the correlation id; nothing of the row echoed
+_UNREADABLE_DETAIL = "a stored record could not be read as a valid record; nothing was changed"
+
+
+def _assert_unreadable_500(response: Any, logs: list[Any], record_type: str, row_id: str) -> None:
+    """The fixed 500 of an unreadable stored row; nothing of the row in the response."""
     assert response.status_code == 500
     assert response.headers["content-type"] == "application/problem+json"
     correlation_id = response.headers["x-correlation-id"]
@@ -249,15 +241,88 @@ def test_rn42_listing_with_an_unreadable_row_answers_a_generic_500(
         "type": "about:blank",
         "title": "Internal Server Error",
         "status": 500,
-        "detail": "an unexpected error occurred",
+        "detail": _UNREADABLE_DETAIL,
         "instance": f"urn:uuid:{correlation_id}",
     }
-    assert ID2 not in response.text
+    assert row_id not in response.text
     assert "infinity" not in response.text
-    (error_log,) = [log for log in logs if log["event"] == "unhandled_error"]
-    assert error_log["correlation_id"] == correlation_id
+    (error_log,) = [log for log in logs if log["event"] == "unreadable_stored_record"]
+    assert (error_log["correlation_id"], error_log["record_type"], error_log["record_id"]) == (
+        correlation_id,
+        record_type,
+        row_id,
+    )
+    assert "infinity" not in repr(logs)
+    assert [log for log in logs if log["event"] == "unhandled_error"] == []
+
+
+@pytest.mark.usefixtures("seeded")
+def test_rn42_listing_events_with_an_unreadable_row_answers_its_own_500(
+    client: TestClient, engine: Engine
+) -> None:
+    # Arrange: the same unreadable row; the verification points at it (INVALID_CONTENT)
+    _run(client, LAST_DAY)
+    _tamper(engine, "UPDATE audit_events SET occurred_at = 'infinity' WHERE event_id = :id", id=ID2)
+    counts = (_count(engine, "reconciliation_results"), _count(engine, "audit_events"))
+    # Act
+    with structlog.testing.capture_logs() as logs:
+        response = client.get("/audit-events")
+    # Assert: fixed Problem Details 500 with the correlation id; nothing of the row echoed
+    _assert_unreadable_500(response, logs, "audit_event", ID2)
     # Assert: nothing was written
     assert (_count(engine, "reconciliation_results"), _count(engine, "audit_events")) == counts
+
+
+def _tamper_result(engine: Engine, statement: str, **params: object) -> None:
+    """Run `statement` with the results trigger disabled only inside this transaction."""
+    trigger = "reconciliation_results_append_only"
+    with engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE reconciliation_results DISABLE TRIGGER {trigger}"))
+        conn.execute(text(statement), params)
+        conn.execute(text(f"ALTER TABLE reconciliation_results ENABLE TRIGGER {trigger}"))
+
+
+@pytest.mark.usefixtures("seeded")
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("/reconciliation-results", id="listing"),
+        pytest.param(f"/reconciliation-results/{ID3}", id="by-id"),
+    ],
+)
+def test_rn42_reading_an_unreadable_result_answers_its_own_500(
+    client: TestClient, engine: Engine, path: str
+) -> None:
+    # Arrange: result TX-2 (id 3) with a reference date Python cannot represent
+    _run(client, LAST_DAY)
+    _tamper_result(
+        engine,
+        "UPDATE reconciliation_results SET reference_date = 'infinity' WHERE result_id = :id",
+        id=ID3,
+    )
+    # Act
+    with structlog.testing.capture_logs() as logs:
+        response = client.get(path)
+    # Assert
+    _assert_unreadable_500(response, logs, "reconciliation_result", ID3)
+
+
+@pytest.mark.usefixtures("seeded")
+def test_rn30_readable_result_is_still_found_by_id_next_to_an_unreadable_one(
+    client: TestClient, engine: Engine
+) -> None:
+    # Arrange
+    _run(client, LAST_DAY)
+    _tamper_result(
+        engine,
+        "UPDATE reconciliation_results SET reference_date = 'infinity' WHERE result_id = :id",
+        id=ID3,
+    )
+    # Act
+    response = client.get(f"/reconciliation-results/{ID1}")
+    # Assert
+    assert response.status_code == 200
+    assert response.json()["result_id"] == ID1
 
 
 def test_rn30_empty_database_lists_nothing(client: TestClient) -> None:

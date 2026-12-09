@@ -192,3 +192,16 @@ valor vai no JSON); os schemas continuam sem uso no domínio.
   ausência de eco não mudam; repetir a execução continua seguro (RN-23).
 - A RN-22 passou a listar as três ações manuais; `POST /reconciliations` continua sem
   `Idempotency-Key`.
+
+## Nota (incremento 8a, acréscimo — a decisão acima não muda)
+- **P1 resolvida** pelo [ADR-0019](0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md):
+  o motor classifica a chave cuja data prevista sai da faixa como `PENDENTE` sem divergências e
+  segue com as demais (RN-13, RN-15, RN-17), e a RN-41 passou a limitar datas de negócio de
+  entrada (1900-01-01 a 2999-12-31) e prazos do contrato (0 a 3.650 dias). O teste
+  `test_rn42_date_out_of_range_in_the_engine_answers_a_generic_500_and_stores_nothing` foi
+  substituído pelos testes do novo comportamento. O trecho do item 2 sobre o `500` de
+  `DateOutOfRangeError` e o limite de 2.147.483.647 dias deixou de valer.
+- **P2 resolvida** pelo mesmo ADR: `GET /audit-events`, `GET /reconciliation-results` e
+  `GET /reconciliation-results/{result_id}` respondem `500` com texto fixo próprio quando uma
+  linha gravada não pode ser lida (`UnreadableStoredRecordError`), sem eco do conteúdo. O teste
+  `test_rn42_listing_with_an_unreadable_row_answers_a_generic_500` foi substituído.

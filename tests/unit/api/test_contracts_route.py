@@ -470,25 +470,26 @@ def test_rn42_logs_never_echo_the_values_sent(client: TestClient) -> None:
     assert SENSITIVE not in repr(logs)
 
 
-# ================================================================ day counts (int4)
+# ================================================================ day counts (business ceiling)
 
-INT4_MAX = 2_147_483_647  # upper bound of the PostgreSQL INTEGER column
+MAX_DAYS = 3_650  # business ceiling of settlement_days and date_tolerance_days (RN-41)
 
 
 @pytest.mark.parametrize("field", ["settlement_days", "date_tolerance_days"])
-def test_rn17_rn41_day_count_at_the_integer_column_limit_is_accepted(
-    client: TestClient, field: str
+@pytest.mark.parametrize("value", [0, MAX_DAYS])
+def test_rn17_rn41_day_count_at_the_bounds_of_the_business_range_is_accepted(
+    client: TestClient, field: str, value: int
 ) -> None:
     # Act
-    response = _post(client, {**BODY, field: INT4_MAX})
+    response = _post(client, {**BODY, field: value})
     # Assert
     assert response.status_code == 201
-    assert response.json()[field] == INT4_MAX
+    assert response.json()[field] == value
 
 
 @pytest.mark.parametrize("field", ["settlement_days", "date_tolerance_days"])
-@pytest.mark.parametrize("value", [INT4_MAX + 1, 10**30])
-def test_rn17_rn41_day_count_above_the_integer_column_limit_answers_422_without_echo(
+@pytest.mark.parametrize("value", [MAX_DAYS + 1, 2_147_483_647, 10**30])
+def test_rn17_rn41_day_count_above_the_business_ceiling_answers_422_without_echo(
     client: TestClient, uow: FakeUnitOfWork, field: str, value: int
 ) -> None:
     # Act
@@ -496,9 +497,42 @@ def test_rn17_rn41_day_count_above_the_integer_column_limit_answers_422_without_
     # Assert: the limit is named, the value sent is not
     body = _assert_problem(response, 422)
     assert body["detail"] == (
-        f"invalid request: body.{field}: Input should be less than or equal to 2147483647"
+        f"invalid request: body.{field}: Input should be less than or equal to 3650"
     )
     assert str(value) not in response.text
+    assert _stored(uow) == ()
+
+
+# ================================================================ dates (business range)
+
+DATE_RANGE = "date must be between 1900-01-01 and 2999-12-31"
+
+
+@pytest.mark.parametrize("field", ["valid_from", "valid_until"])
+@pytest.mark.parametrize("value", ["1900-01-01", "2999-12-31"])
+def test_rn41_contract_dates_at_the_bounds_of_the_business_range_are_accepted(
+    client: TestClient, field: str, value: str
+) -> None:
+    # Arrange: valid_from <= valid_until is not checked (decision of increment 3a)
+    body = {**BODY, field: value}
+    # Act
+    response = _post(client, body)
+    # Assert
+    assert response.status_code == 201
+    assert response.json()[field] == value
+
+
+@pytest.mark.parametrize("field", ["valid_from", "valid_until"])
+@pytest.mark.parametrize("value", ["1899-12-31", "3000-01-01", "0001-01-01", "9999-12-31"])
+def test_rn41_contract_dates_outside_the_business_range_answer_422_without_echo(
+    client: TestClient, uow: FakeUnitOfWork, field: str, value: str
+) -> None:
+    # Act
+    response = _post(client, {**BODY, field: value})
+    # Assert
+    body = _assert_problem(response, 422)
+    assert body["detail"] == f"invalid request: body.{field}: {DATE_RANGE}"
+    assert value not in response.text
     assert _stored(uow) == ()
 
 
@@ -752,7 +786,7 @@ def test_rn41_post_contracts_documents_its_json_body_in_openapi(client: TestClie
     assert post["requestBody"]["required"] is True
     assert set(schema["required"]) == set(BODY)
     assert schema["additionalProperties"] is False
-    assert schema["properties"]["settlement_days"]["maximum"] == INT4_MAX
+    assert schema["properties"]["settlement_days"]["maximum"] == MAX_DAYS
     assert schema["properties"]["currency"]["examples"] == ["BRL"]
     assert "description" in schema["properties"]["currency"]
     assert {"413", "415", "422"} <= set(post["responses"])

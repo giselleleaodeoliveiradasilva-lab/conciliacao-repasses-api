@@ -22,7 +22,7 @@ actions start at 100: the new result is 100 and its event 101.
 import json
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID
 
 import pytest
@@ -38,13 +38,14 @@ from conciliacao.api.dependencies import (
     get_id_generator,
     get_unit_of_work,
 )
-from conciliacao.application.ports import IdempotencyRecord
+from conciliacao.application.ports import IdempotencyRecord, UnreadableStoredRecordError
 from conciliacao.domain.audit import AuditEvent, AuditEventType
 from conciliacao.domain.matching import MatchKey
 from conciliacao.domain.reconciliation import DiscrepancyType, ReconciliationStatus
 from conciliacao.domain.stored_result import StoredReconciliationResult
 from tests.fakes.clock import FakeClock
 from tests.fakes.ids import SequentialIdGenerator
+from tests.fakes.repositories import InMemoryReconciliationResultRepository
 from tests.fakes.unit_of_work import FakeUnitOfWork
 
 SENSITIVE = "PRIVATE-DATA-7Q"  # a value sent that must never appear in responses or logs
@@ -1076,6 +1077,50 @@ def test_rn22_stale_409_is_not_stored(client: TestClient, uow: FakeUnitOfWork) -
     # Assert
     assert _assert_problem(response, 409)["detail"] == STALE_DETAIL
     assert _keys(uow) == []
+
+
+UNREADABLE_DETAIL = "a stored record could not be read as a valid record; nothing was changed"
+
+
+def _unreadable_find_by_id(*_args: object) -> NoReturn:
+    raise UnreadableStoredRecordError("reconciliation_result", _id(1))
+
+
+@pytest.mark.parametrize(
+    ("action", "result_id", "body"),
+    [
+        pytest.param("adjustments", ID1, BODY, id="adjustment"),
+        pytest.param("resolutions", ID2, {**BODY, "new_status": "CONCILIADO"}, id="resolution"),
+        pytest.param("reversals", ID3, BODY, id="reversal"),
+    ],
+)
+def test_rn22_rn42_unreadable_result_answers_its_own_500_and_leaves_the_key_free(
+    client: TestClient,
+    uow: FakeUnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    result_id: str,
+    body: dict[str, Any],
+) -> None:
+    # Arrange: the stored row of the result cannot be read (ADR-0019)
+    monkeypatch.setattr(
+        InMemoryReconciliationResultRepository, "find_by_id", _unreadable_find_by_id
+    )
+    # Act
+    failed = _post(client, action, result_id, body, key=KEY)
+    monkeypatch.undo()  # the row is readable again
+    retried = _post(client, action, result_id, body, key=KEY)
+    # Assert: the fixed 500 of its own, nothing of the row, nothing written by it
+    assert _assert_problem(failed, 500)["detail"] == UNREADABLE_DETAIL
+    assert ID1 not in failed.text
+    # Assert: the 500 was not stored (RN-22): the same key runs the action now
+    assert retried.status_code == 201
+    assert retried.json()["result_id"] == ID100
+    assert len(_results(uow)) == len(SEED) + 1
+    stored = _stored_key(uow, f"POST /reconciliation-results/{result_id}/{action}")
+    assert stored is not None
+    assert stored.response is not None
+    assert (stored.response.status_code, stored.response.body) == (201, retried.content)
 
 
 def test_rn22_the_key_is_never_logged(client: TestClient) -> None:

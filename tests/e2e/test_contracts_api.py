@@ -115,14 +115,14 @@ def test_rn41_source_longer_than_128_characters_answers_422_and_stores_nothing(
     assert _rows(engine) == []
 
 
-INT4_MAX = 2_147_483_647
+MAX_DAYS = 3_650  # business ceiling of settlement_days and date_tolerance_days (RN-41)
 
 
-def test_rn17_rn41_day_counts_at_the_integer_column_limit_are_stored_and_read_back(
+def test_rn17_rn41_day_counts_at_the_business_ceiling_are_stored_and_read_back(
     client: TestClient, engine: Engine
 ) -> None:
     # Arrange
-    body = {**BODY, "settlement_days": INT4_MAX, "date_tolerance_days": INT4_MAX}
+    body = {**BODY, "settlement_days": MAX_DAYS, "date_tolerance_days": MAX_DAYS}
     # Act
     posted = client.post("/contracts", json=body)
     listed = client.get("/contracts")
@@ -130,22 +130,23 @@ def test_rn17_rn41_day_counts_at_the_integer_column_limit_are_stored_and_read_ba
     assert posted.status_code == 201
     assert listed.json() == [posted.json()]
     assert (posted.json()["settlement_days"], posted.json()["date_tolerance_days"]) == (
-        INT4_MAX,
-        INT4_MAX,
+        MAX_DAYS,
+        MAX_DAYS,
     )
-    assert [row[5:7] for row in _rows(engine)] == [(INT4_MAX, INT4_MAX)]
+    assert [row[5:7] for row in _rows(engine)] == [(MAX_DAYS, MAX_DAYS)]
 
 
 @pytest.mark.parametrize("field", ["settlement_days", "date_tolerance_days"])
-def test_rn17_rn41_day_count_above_the_integer_column_answers_422_never_500(
-    client: TestClient, engine: Engine, field: str
+@pytest.mark.parametrize("value", [MAX_DAYS + 1, 2_147_483_648])
+def test_rn17_rn41_day_count_above_the_business_ceiling_answers_422_never_500(
+    client: TestClient, engine: Engine, field: str, value: int
 ) -> None:
     # Act
-    response = client.post("/contracts", json={**BODY, field: INT4_MAX + 1})
+    response = client.post("/contracts", json={**BODY, field: value})
     # Assert: rejected at the edge, before the database, without echoing the value
     assert response.status_code == 422
     assert response.headers["content-type"] == "application/problem+json"
-    assert "2147483648" not in response.text
+    assert str(value) not in response.text
     assert _rows(engine) == []
 
 
