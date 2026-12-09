@@ -229,7 +229,8 @@ query também responde `422`.
 
 #### Reenvio seguro com `Idempotency-Key` (RN-22)
 
-`POST /batches` e `POST /contracts` aceitam o cabeçalho opcional `Idempotency-Key` (de 1 a 128
+`POST /batches`, `POST /contracts` e as três ações manuais sobre um resultado (ver
+[Ações manuais](#ações-manuais-ajuste-resolução-e-estorno)) aceitam o cabeçalho opcional `Idempotency-Key` (de 1 a 128
 caracteres ASCII de `!` a `~`, sem espaço; um UUID serve). Reenviar a **mesma requisição** com a
 mesma chave — por exemplo, numa retentativa depois de um timeout — devolve a resposta guardada
 (mesmo status e mesmo corpo), sem gravar de novo:
@@ -243,13 +244,18 @@ curl -i -X POST "http://127.0.0.1:8000/contracts" \
 
 | Situação (com `Idempotency-Key`) | Resposta |
 |---|---|
-| Primeira requisição com a chave | a da rota (`201`, `200` ou `409` de registro conflitante), guardada para a chave |
+| Primeira requisição com a chave | a da rota (`201`, `200` ou `409` de registro conflitante), guardada para a chave; nas ações manuais, só o `201` |
 | Mesma chave e mesma requisição (corpo byte a byte, query e media type) | a resposta guardada, sem novo efeito; só o `X-Correlation-ID` é novo |
 | Mesma chave e outra requisição (inclusive o mesmo JSON com outra ordem de chaves ou outros espaços) | `409`, não guardado |
 | Chave fora do formato ou cabeçalho repetido | `422` (o valor nunca é ecoado) |
 | `413`, `415` e `422` da requisição | não são guardados: corrija e reenvie com a mesma chave |
+| Nas ações manuais: `404`, `409` (transição proibida ou resultado não vigente) e `422` | não são guardados: a retentativa com a mesma chave é avaliada de novo (depois de um `422`, o corpo corrigido com a mesma chave executa a ação; `404` e `409` no mesmo `result_id` não mudam, porque um resultado novo tem outro caminho) |
 
-- A chave vale por rota: a mesma chave em `POST /batches` e em `POST /contracts` são entradas diferentes.
+- A chave vale por método e **caminho concreto**: a mesma chave em `POST /batches` e em
+  `POST /contracts` são entradas diferentes, e também em `.../{id-1}/adjustments` e
+  `.../{id-2}/adjustments` (a segunda executa a ação). O id do caminho entra na forma canônica
+  (UUID em minúsculas com hífens): escrever o mesmo id em maiúsculas, sem hífens ou com
+  percent-encoding não muda a entrada.
 - Duas requisições simultâneas com a mesma chave: a segunda espera a primeira e repete a resposta dela.
 - No MVP, as chaves não expiram.
 - Sem o cabeçalho, nada muda: reenviar o mesmo arquivo continua seguro pelo hash do lote (RN-20), mas
@@ -287,12 +293,12 @@ x-correlation-id: 2c7d9e14-8a3b-4f61-9d0e-5b6a7c8d9e0f
 | Situação (`POST /reconciliations`) | Status |
 |---|---|
 | Execução concluída (inclusive sem nada a gravar ou sem registros: `[]`) | `200` |
-| Outra transação gravou um resultado durante a execução; nada foi gravado, pode repetir | `409` |
+| Outra transação gravou um resultado durante a execução; nada foi gravado, pode repetir (o `detail` é o texto neutro único das rotas de resultado) | `409` |
 | Corpo acima de 64 KiB | `413` |
 | `Content-Type` diferente de `application/json` | `415` |
 | JSON inválido, chave repetida, campo desconhecido, `reference_date` ausente, nula, fora de `AAAA-MM-DD` ou inexistente, qualquer parâmetro de query | `422` |
 
-A rota **não** usa `Idempotency-Key` (RN-22 vale só para `/batches` e `/contracts`): o cabeçalho é
+A rota **não** usa `Idempotency-Key` (não está entre as rotas da RN-22): o cabeçalho é
 ignorado. Repetir a mesma execução é seguro: sem dados novos, nada é gravado (RN-23). Os eventos de
 auditoria gerados guardam o `X-Correlation-ID` da requisição.
 
@@ -344,8 +350,93 @@ content-type: application/json
 {"intact":false,"event_id":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","position":1,"issue":"HASH_MISMATCH"}
 ```
 
-As três leituras não aceitam parâmetros de query (`422`) e não têm paginação
+As leituras não aceitam parâmetros de query (`422`) e não têm paginação
 ([ADR-0016](docs/adr/0016-borda-http-da-conciliacao-e-da-auditoria.md)).
+
+Ler **um** resultado pelo id (`GET /reconciliation-results/{result_id}`), vigente ou não: um
+resultado corrigido continua guardado e consultável (RN-30). O formato é o da listagem, sem campo
+que diga se é o vigente (compare com `GET /reconciliation-results` ou siga `previous_result_id`).
+Id inexistente → `404`; id que não é UUID → `422` (o valor não é ecoado). A rota ignora a
+`Idempotency-Key`:
+
+```bash
+curl -i "http://127.0.0.1:8000/reconciliation-results/5d0e6f7a-8b9c-4d1e-a2f3-b4c5d6e7f809"
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+
+{"result_id":"5d0e6f7a-8b9c-4d1e-a2f3-b4c5d6e7f809","source":"ACQUIRER_A","transaction_id":"TX-1001","status":"CONCILIADO","discrepancies":[],"reference_date":"2026-03-13","previous_result_id":null}
+```
+
+#### Ações manuais: ajuste, resolução e estorno
+
+Um resultado finalizado nunca é alterado (RN-30): a correção cria um resultado **novo**, que aponta
+o original (`previous_result_id`), e grava um evento de auditoria com motivo, autor e o
+`X-Correlation-ID` da requisição. Só o resultado **vigente** da chave pode ser corrigido
+([ADR-0017](docs/adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md),
+[ADR-0018](docs/adr/0018-rotas-http-das-acoes-manuais.md)).
+
+| Rota | De → para | Evento |
+|---|---|---|
+| `POST /reconciliation-results/{result_id}/adjustments` | `DIVERGENTE` → `CONCILIADO` | `AJUSTE` |
+| `POST /reconciliation-results/{result_id}/resolutions` | `DUPLICADO` → `CONCILIADO` ou `DIVERGENTE` | `RESOLUCAO` |
+| `POST /reconciliation-results/{result_id}/reversals` | `CONCILIADO` → `PENDENTE` (novo ciclo, reclassificado pela próxima execução, RN-23) | `ESTORNO` |
+
+Ajuste de um resultado `DIVERGENTE`:
+
+```bash
+curl -i -X POST "http://127.0.0.1:8000/reconciliation-results/5d0e6f7a-8b9c-4d1e-a2f3-b4c5d6e7f809/adjustments" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 3f9c1a7e-2b4d-4c6e-8a0f-1b2c3d4e5f60" \
+  -d '{"reason": "diferença confirmada com a adquirente", "author": "ana.souza"}'
+```
+
+```http
+HTTP/1.1 201 Created
+content-type: application/json
+x-correlation-id: 7e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b
+
+{"result_id":"c4d5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f","source":"ACQUIRER_A","transaction_id":"TX-1001","status":"CONCILIADO","discrepancies":[],"reference_date":"2026-03-13","previous_result_id":"5d0e6f7a-8b9c-4d1e-a2f3-b4c5d6e7f809"}
+```
+
+Resolução de um resultado `DUPLICADO`: `new_status` é `CONCILIADO` ou `DIVERGENTE` (qualquer
+outro valor, inclusive `PENDENTE` e `DUPLICADO`, → `422`);
+`discrepancies` é opcional (`[]` por padrão) e, para `DIVERGENTE`, exige ao menos uma, sem
+repetição, sem `DUPLICIDADE` e sem `VALOR` junto de `MOEDA` (guardadas na ordem fixa). A resolução
+não indica qual liquidação foi aceita; o motivo documenta a escolha:
+
+```bash
+curl -i -X POST "http://127.0.0.1:8000/reconciliation-results/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/resolutions" \
+  -H "Content-Type: application/json" \
+  -d '{"new_status": "DIVERGENTE", "discrepancies": ["VALOR"], "reason": "ST-2 é cobrança indevida", "author": "ana.souza"}'
+```
+
+Estorno de um resultado `CONCILIADO`:
+
+```bash
+curl -i -X POST "http://127.0.0.1:8000/reconciliation-results/c4d5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f/reversals" \
+  -H "Content-Type: application/json" \
+  -d '{"reason": "estorno solicitado pela adquirente", "author": "ana.souza"}'
+```
+
+| Situação (ações manuais) | Status |
+|---|---|
+| Ação feita: corpo com o resultado novo, sem cabeçalho `Location` (o evento fica em `GET /audit-events`) | `201` |
+| `result_id` inexistente | `404` |
+| Transição proibida pela RN-30 (ex.: ajustar um `CONCILIADO`, resolver um `DIVERGENTE`) | `409` |
+| O resultado não é mais o vigente da chave (já corrigido, ou outra transação gravou antes) | `409` |
+| `Idempotency-Key` já usada neste método e caminho com outra requisição | `409` |
+| Corpo acima de 64 KiB | `413` |
+| `Content-Type` diferente de `application/json` | `415` |
+| `result_id` que não é UUID, parâmetro de query, chave inválida ou repetida, JSON inválido, chave JSON repetida, campo desconhecido, ausente ou de tipo errado, `new_status` diferente de `CONCILIADO`/`DIVERGENTE`, divergência fora dos valores | `422` |
+| Motivo vazio ou com mais de 1.000 caracteres, autor vazio, com mais de 128 caracteres ou `sistema`, divergências que não combinam com o novo status | `422` (texto fixo, sem ecoar valores) |
+
+A ordem das verificações é `415` → `413` → `422` da query → `422` do `result_id` → `422` da
+`Idempotency-Key` → `422` do corpo → `422` do domínio; só então o resultado é lido. **Não há
+autenticação no MVP:** o autor é o informado no corpo, e a identidade fica sob responsabilidade de
+quem chama a API.
 
 ## Roadmap
 
@@ -355,5 +446,5 @@ As três leituras não aceitam parâmetros de query (`422`) e não têm paginaç
 - [x] 4. Persistência e migrações
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
-- [ ] 7. Auditoria com hash encadeado e estorno/ajuste (7a — entregue: resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — entregue: caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — entregue: rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c1 — entregue: casos de uso de ajuste, resolução e estorno manuais, sem rotas; 7c2 pendente: rotas HTTP das ações manuais e consulta de um resultado por id)
+- [x] 7. Auditoria com hash encadeado e estorno/ajuste (7a — resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c1 — casos de uso de ajuste, resolução e estorno manuais; 7c2 — entregue: rotas HTTP das ações manuais, com `Idempotency-Key`, e consulta de um resultado por id)
 - [ ] 8. Docker, CI e exemplos de uso

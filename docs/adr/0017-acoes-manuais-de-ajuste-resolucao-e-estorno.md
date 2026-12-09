@@ -194,3 +194,15 @@ A execução com data de referência anterior à de uma já feita **continua per
   `DIVERGENTE` → `DUPLICADO`, que peça registrar a liquidação aceita ou a composição do grupo,
   que mude o efeito do estorno na execução seguinte, ou volume que torne a serialização de ações
   e execuções um gargalo.
+
+## Nota (incremento 7c2, acréscimo — a decisão acima não muda)
+D7, D8 e D10 foram resolvidas no [ADR-0018](0018-rotas-http-das-acoes-manuais.md): uma sub-rota
+por ação (`POST /reconciliation-results/{result_id}/adjustments`, `/resolutions` e `/reversals`),
+`201` com o resultado novo e sem `Location`; `ReconciliationResultNotFoundError` → `404`,
+`InvalidTransitionError` → `409`, `StaleReconciliationResultError` → `409` (texto neutro único) e
+`InvalidManualActionError` → `422`, todos com texto fixo; `Idempotency-Key` opcional nas três
+ações, com escopo pelo caminho concreto (RN-22 emendada). Os casos de uso ganharam `apply` (na
+UoW já aberta, sem commit) e o construtor `correction`, sem mudança de comportamento: o
+`ManualCorrection` continua construído antes de qualquer lock (D5) e, com chave, antes de
+reivindicá-la. O item das Consequências sobre os três erros "ainda sem mapeamento HTTP" deixou de
+valer.

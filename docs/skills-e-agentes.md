@@ -11,7 +11,7 @@ Skills são instruções carregadas sob demanda quando a tarefa se encaixa na de
 |---|---|---|
 | `dominio-financeiro` | Código de domínio, dinheiro, datas, status | `Money`, `Decimal`, `ROUND_HALF_EVEN`, imutabilidade, precedência de status, relógio/calendário injetados |
 | `padrao-testes` | Qualquer teste | TDD, `test_rnXX_`, AAA, pirâmide, casos de borda obrigatórios, hypothesis (com exceção para testes de propriedade), cobertura |
-| `padrao-api-persistencia` | `api/`, `infrastructure/`, migrações | Pydantic strict, RFC 9457, Idempotency-Key, SQLAlchemy 2.x, UoW, Alembic, constraints e trigger |
+| `padrao-api-persistencia` | `api/`, `infrastructure/`, migrações | Pydantic strict (enums e subconjuntos de enum no corpo), leitura do corpo JSON e ordem de validação, RFC 9457 com texto fixo, Idempotency-Key (escopo por caminho concreto, `201` sem `Location`), SQLAlchemy 2.x, UoW, Alembic, constraints e trigger |
 | `padrao-documentacao-adr` | Decisões, regras, fim de incremento | Quando atualizar cada documento, ADRs, docstrings, CHANGELOG, commits |
 
 ## Agentes (`.claude/agents/<nome>.md`)

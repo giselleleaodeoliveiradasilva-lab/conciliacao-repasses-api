@@ -1,6 +1,7 @@
 """Use case `RunReconciliation`: persist the engine result of every key (RN-13 to RN-17,
-RN-23, RN-30 to RN-33, RN-40; ADR-0015); and `ListReconciliationResults`, which reads the
-current result of every key (RN-16, RN-30; ADR-0016).
+RN-23, RN-30 to RN-33, RN-40; ADR-0015); `ListReconciliationResults`, which reads the
+current result of every key (RN-16, RN-30; ADR-0016); and `GetReconciliationResult`, which
+reads one result by its id, current or not (RN-30; ADR-0018).
 
 The engine (`reconcile`) is pure and knows nothing about stored results nor audit. This use
 case compares its result for each key with the current stored result of the key and writes
@@ -27,7 +28,10 @@ from uuid import UUID
 from conciliacao.application.audit import AppendAuditEvent, NewAuditEvent
 from conciliacao.application.ports import Clock, IdGenerator, UnitOfWork
 from conciliacao.domain.audit import SYSTEM_AUTHOR, AuditEntityType, AuditEventType
-from conciliacao.domain.errors import InvalidReferenceDateError
+from conciliacao.domain.errors import (
+    InvalidReferenceDateError,
+    ReconciliationResultNotFoundError,
+)
 from conciliacao.domain.matching import MatchKey
 from conciliacao.domain.reconciliation import (
     ReconciliationResult,
@@ -220,3 +224,26 @@ class ListReconciliationResults:
         for result in history:
             current[result.key] = result  # a later result of the key replaces the earlier
         return tuple(current[key] for key in sorted(current))
+
+
+class GetReconciliationResult:
+    """Use case: read one stored result by its id, current or not (RN-30; ADR-0018).
+
+    A corrected result stays preserved and consultable (RN-30), so the result is returned
+    whether or not it is still the current one of its key.
+    """
+
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    def execute(self, result_id: UUID) -> StoredReconciliationResult:
+        """Return the stored result `result_id`.
+
+        Raises:
+            ReconciliationResultNotFoundError: No result has `result_id`.
+        """
+        with self._uow as uow:
+            result = uow.reconciliation_results.find_by_id(result_id)
+        if result is None:
+            raise ReconciliationResultNotFoundError(f"reconciliation result {result_id} not found")
+        return result

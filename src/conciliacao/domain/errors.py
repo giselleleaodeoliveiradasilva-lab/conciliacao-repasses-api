@@ -120,14 +120,15 @@ class InvalidTransitionError(DomainError):
     Allowed: automatic ``PENDENTE`` to ``CONCILIADO``/``DIVERGENTE``/``DUPLICADO``; adjustment
     ``DIVERGENTE`` to ``CONCILIADO``; resolution ``DUPLICADO`` to ``CONCILIADO``/``DIVERGENTE``;
     reversal ``CONCILIADO`` to ``PENDENTE``. Anything else raises this error and nothing is
-    stored. HTTP mapping is decided in 7c2 (ADR-0017).
+    stored. HTTP 409 at the API (ADR-0018).
     """
 
 
 class ReconciliationResultNotFoundError(DomainError):
     """No stored reconciliation result has the given ``result_id`` (RN-30, ADR-0017).
 
-    Raised by the manual actions (adjustment, resolution, reversal); nothing is stored.
+    Raised by the manual actions (adjustment, resolution, reversal), which store nothing, and
+    by `GetReconciliationResult`. HTTP 404 at the API (ADR-0018).
     """
 
 

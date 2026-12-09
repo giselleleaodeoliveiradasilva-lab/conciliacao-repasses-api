@@ -600,8 +600,8 @@ def test_rn30_rn42_stale_result_answers_409_with_a_fixed_text_and_stores_nothing
     # Assert: nothing of the message (which quotes the key) is echoed
     problem = _assert_problem(response, 409)
     assert problem["detail"] == (
-        "another transaction stored a reconciliation result meanwhile; nothing was stored "
-        "and the run can be repeated"
+        "the reconciliation result is not the current result of its key, or it changed "
+        "meanwhile; nothing was stored"
     )
     assert SENSITIVE not in response.text
     assert (_results(uow), _events(uow)) == ((), ())

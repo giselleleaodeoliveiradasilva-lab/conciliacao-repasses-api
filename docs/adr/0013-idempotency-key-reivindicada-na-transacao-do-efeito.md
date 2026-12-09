@@ -80,3 +80,12 @@ só a chave de idempotência protege o reenvio.
 - Negativa: a segunda requisição com a mesma chave espera no `INSERT` enquanto a primeira
   durar, sem `lock_timeout` (num lote de 10 MiB, alguns segundos), ocupando uma conexão do pool
   e uma thread; é o comportamento escolhido (esperar e repetir, sem `409` por concorrência).
+
+## Nota (incremento 7c2, acréscimo — a decisão acima não muda)
+O [ADR-0018](0018-rotas-http-das-acoes-manuais.md) estendeu a `Idempotency-Key` às três ações
+manuais, rotas com parâmetro no caminho (`/reconciliation-results/{result_id}/...`). O escopo
+passou a ser o método e o **caminho concreto**: o modelo da rota com cada parâmetro no valor
+validado, em forma canônica (UUID em minúsculas com hífens), e não mais só o modelo; sem isso, a
+mesma chave em dois resultados cairia na mesma entrada. Para `/batches` e `/contracts`, sem
+parâmetros, o valor gravado não muda (`POST /batches`, `POST /contracts`). A transação única, o
+savepoint e a concorrência descritos acima continuam iguais; nas ações, só o `201` é guardado.

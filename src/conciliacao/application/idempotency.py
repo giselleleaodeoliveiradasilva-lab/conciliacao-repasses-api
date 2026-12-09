@@ -71,7 +71,7 @@ class IdempotentRequest:
     """A request with an ``Idempotency-Key`` (RN-22).
 
     Attributes:
-        route: Scope of the key: method and path, e.g. ``POST /batches``.
+        route: Scope of the key: method and concrete path, e.g. ``POST /batches`` (ADR-0018).
         key: The key, already checked by `is_valid_idempotency_key`.
         request_hash: `request_fingerprint` of the request.
     """

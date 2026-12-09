@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from conciliacao.api.correlation import CorrelationIdMiddleware
 from conciliacao.api.dependencies import Wiring
 from conciliacao.api.errors import register_error_handlers
-from conciliacao.api.routes import audit, batches, contracts, reconciliations
+from conciliacao.api.routes import audit, batches, contracts, manual_actions, reconciliations
 from conciliacao.infrastructure.csv.batch_reader import DEFAULT_MAX_BYTES, parse_batch_csv
 from conciliacao.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from conciliacao.infrastructure.system import SystemClock, Uuid4Generator
@@ -45,5 +45,6 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
     app.include_router(batches.router)
     app.include_router(contracts.router)
     app.include_router(reconciliations.router)
+    app.include_router(manual_actions.router)
     app.include_router(audit.router)
     return app

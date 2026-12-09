@@ -30,6 +30,7 @@ from conciliacao.domain.errors import (
 from conciliacao.domain.matching import MatchKey
 from conciliacao.domain.reconciliation import DiscrepancyType, ReconciliationStatus
 from conciliacao.domain.stored_result import StoredReconciliationResult
+from conciliacao.domain.transitions import ManualCorrection
 from tests.builders import make_contract, make_ledger_entry, make_settlement
 from tests.fakes.clock import FakeClock
 from tests.fakes.ids import SequentialIdGenerator
@@ -779,3 +780,190 @@ def test_rn23_rn30_reversal_without_new_data_goes_back_to_the_same_status_on_the
         PENDENTE,
         CONCILIADO,
     )
+
+
+# ---------------------------------------------------------------- apply in an open unit of work
+# (7c2, RN-22: the routes with ``Idempotency-Key`` run the action inside the transaction that
+# claims the key; ADR-0018)
+
+
+def test_rn30_correction_builders_fix_the_kind_and_the_new_status_of_each_action() -> None:
+    # Act
+    adjustment = AdjustResult.correction(reason=_REASON, author=_AUTHOR)
+    resolution = ResolveDuplicate.correction(
+        new_status=DIVERGENTE, discrepancies=[PRAZO, VALOR], reason=_REASON, author=_AUTHOR
+    )
+    reversal = ReverseResult.correction(reason=_REASON, author=_AUTHOR)
+    # Assert
+    assert adjustment == ManualCorrection(AuditEventType.AJUSTE, CONCILIADO, (), _REASON, _AUTHOR)
+    assert resolution == ManualCorrection(
+        AuditEventType.RESOLUCAO, DIVERGENTE, (VALOR, PRAZO), _REASON, _AUTHOR
+    )
+    assert reversal == ManualCorrection(AuditEventType.ESTORNO, PENDENTE, (), _REASON, _AUTHOR)
+
+
+def test_rn30_resolution_builder_defaults_to_no_discrepancies() -> None:
+    # Act
+    resolution = ResolveDuplicate.correction(new_status=CONCILIADO, reason=_REASON, author=_AUTHOR)
+    # Assert
+    assert resolution.discrepancies == ()
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: AdjustResult.correction(reason=" ", author=_AUTHOR), id="adjust"),
+        pytest.param(lambda: ReverseResult.correction(reason=_REASON, author="sistema"), id="rev"),
+        pytest.param(
+            lambda: ResolveDuplicate.correction(
+                new_status=DIVERGENTE,
+                discrepancies=None,  # type: ignore[arg-type]
+                reason=_REASON,
+                author=_AUTHOR,
+            ),
+            id="resolve-not-iterable",
+        ),
+        pytest.param(
+            lambda: ResolveDuplicate.correction(
+                new_status=CONCILIADO, discrepancies=[VALOR], reason=_REASON, author=_AUTHOR
+            ),
+            id="resolve-conciliado-with-discrepancy",
+        ),
+    ],
+)
+def test_rn30_rn31_correction_builders_reject_invalid_input_without_a_unit_of_work(
+    build: Callable[[], ManualCorrection],
+) -> None:
+    # Act / Assert: no unit of work is involved at all
+    with pytest.raises(InvalidManualActionError):
+        build()
+
+
+def _corrections() -> list[Any]:
+    return [
+        pytest.param(
+            _adjust,
+            AdjustResult.correction(reason=_REASON, author=_AUTHOR),
+            _DIVERGENTE_1,
+            CONCILIADO,
+            id="adjustment",
+        ),
+        pytest.param(
+            _resolve,
+            ResolveDuplicate.correction(new_status=CONCILIADO, reason=_REASON, author=_AUTHOR),
+            _DUPLICADO_1,
+            CONCILIADO,
+            id="resolution",
+        ),
+        pytest.param(
+            _reverse,
+            ReverseResult.correction(reason=_REASON, author=_AUTHOR),
+            _CONCILIADO_1,
+            PENDENTE,
+            id="reversal",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(("factory", "correction", "original", "status"), _corrections())
+def test_rn22_rn30_apply_runs_inside_an_open_unit_of_work_and_does_not_commit(
+    factory: Callable[[FakeUnitOfWork], Any],
+    correction: ManualCorrection,
+    original: StoredReconciliationResult,
+    status: ReconciliationStatus,
+) -> None:
+    # Arrange
+    uow = _SpyUnitOfWork()
+    _seed(uow, original)
+    uow.calls.clear()
+    # Act: the caller owns the transaction and leaves it without committing
+    with uow:
+        new = factory(uow).apply(uow, _id(1), correction, _CORRELATION_ID)
+        seen = (uow.reconciliation_results.list_all(), uow.audit_events.list_all())
+    # Assert: inside the transaction the result and the event exist; nothing was committed
+    assert new == _result(100, status, previous=1)
+    assert seen[0] == (original, new)
+    assert [event.event_type for event in seen[1]] == [correction.kind]
+    assert uow.calls[0] == "run_lock"
+    assert "commit" not in uow.calls
+    assert _results(uow) == (original,)
+    assert _events(uow) == ()
+
+
+@pytest.mark.parametrize(("factory", "correction", "original", "status"), _corrections())
+def test_rn30_apply_followed_by_the_callers_commit_stores_result_and_event(
+    factory: Callable[[FakeUnitOfWork], Any],
+    correction: ManualCorrection,
+    original: StoredReconciliationResult,
+    status: ReconciliationStatus,
+) -> None:
+    # Arrange
+    uow = FakeUnitOfWork()
+    _seed(uow, original)
+    # Act
+    with uow:
+        new = factory(uow).apply(uow, _id(1), correction, _CORRELATION_ID)
+        uow.commit()
+    # Assert
+    assert _results(uow) == (original, _result(100, status, previous=1))
+    assert new.status is status
+    (event,) = _events(uow)
+    assert _transition(event)[:5] == (
+        correction.kind,
+        AuditEntityType.RESULTADO_CONCILIACAO,
+        _id(100),
+        original.status,
+        status,
+    )
+
+
+def test_rn30_apply_with_an_unknown_id_raises_not_found() -> None:
+    # Arrange
+    uow = FakeUnitOfWork()
+    _seed(uow, _DIVERGENTE_1)
+    correction = AdjustResult.correction(reason=_REASON, author=_AUTHOR)
+    # Act / Assert
+    with uow, pytest.raises(ReconciliationResultNotFoundError):
+        _adjust(uow).apply(uow, _id(77), correction, _CORRELATION_ID)
+    assert _results(uow) == (_DIVERGENTE_1,)
+
+
+def test_rn30_apply_of_a_forbidden_transition_raises_invalid_transition() -> None:
+    # Arrange: a reversal of a DIVERGENTE
+    uow = FakeUnitOfWork()
+    _seed(uow, _DIVERGENTE_1)
+    correction = ReverseResult.correction(reason=_REASON, author=_AUTHOR)
+    # Act / Assert
+    with uow, pytest.raises(InvalidTransitionError, match="RN-30"):
+        _reverse(uow).apply(uow, _id(1), correction, _CORRELATION_ID)
+    assert _results(uow) == (_DIVERGENTE_1,)
+
+
+@pytest.mark.parametrize(
+    ("factory", "correction"),
+    [
+        pytest.param(
+            _adjust, ReverseResult.correction(reason=_REASON, author=_AUTHOR), id="adjust-estorno"
+        ),
+        pytest.param(
+            _resolve, AdjustResult.correction(reason=_REASON, author=_AUTHOR), id="resolve-ajuste"
+        ),
+        pytest.param(
+            _reverse,
+            ResolveDuplicate.correction(new_status=CONCILIADO, reason=_REASON, author=_AUTHOR),
+            id="reverse-resolucao",
+        ),
+    ],
+)
+def test_rn30_apply_refuses_a_correction_of_another_action_before_any_lock(
+    factory: Callable[[FakeUnitOfWork], Any], correction: ManualCorrection
+) -> None:
+    # Arrange: a programming error, not a business one (it never comes from the input)
+    uow = _SpyUnitOfWork()
+    _seed(uow, _DIVERGENTE_1)
+    uow.calls.clear()
+    # Act / Assert
+    with uow, pytest.raises(ValueError, match="does not match"):
+        factory(uow).apply(uow, _id(1), correction, _CORRELATION_ID)
+    assert "run_lock" not in uow.calls
+    assert _results(uow) == (_DIVERGENTE_1,)

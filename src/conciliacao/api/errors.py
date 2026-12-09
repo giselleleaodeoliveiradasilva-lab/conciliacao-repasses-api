@@ -11,8 +11,11 @@ status says it all), ``title`` (the HTTP status phrase), ``status``, ``detail`` 
 | `InvalidBatchError`, invalid query parameters or JSON body | 422 |
 | `InvalidContractError`, `InvalidFeeRateError` | 422 |
 | `CurrencyMismatchError`, `InvalidCurrencyError` | 422 |
+| `InvalidManualActionError` | 422 |
 | `ConflictingRecordError`, `IdempotencyKeyReusedError` | 409 |
-| `StaleReconciliationResultError` | 409 |
+| `StaleReconciliationResultError` (one neutral text for every route) | 409 |
+| `InvalidTransitionError` | 409 |
+| `ReconciliationResultNotFoundError` | 404 |
 | `PayloadTooLargeError` | 413 |
 | `UnsupportedMediaTypeError` | 415 |
 | other HTTP errors of the framework (unknown route, method) | their status |
@@ -20,8 +23,11 @@ status says it all), ``title`` (the HTTP status phrase), ``status``, ``detail`` 
 
 Details are fixed texts or issue messages, which never echo the batch content nor the values
 of a JSON body (names of keys and query parameters are shown cut and escaped): the messages
-of `ConflictingRecordError`, `InvalidBatchError`, `StaleReconciliationResultError` and of the
-contract errors may quote record keys or values, so they are neither returned nor logged.
+of `ConflictingRecordError`, `InvalidBatchError`, `StaleReconciliationResultError`, of the
+contract errors and of the manual action errors (`InvalidManualActionError`,
+`InvalidTransitionError`, `ReconciliationResultNotFoundError`) may quote record keys, ids,
+statuses or values, so they are neither returned nor logged. An invalid UUID in the path is
+reported with a fixed message: Pydantic's own message quotes a character of the value.
 """
 
 from collections.abc import Callable
@@ -47,6 +53,9 @@ from conciliacao.domain.errors import (
     InvalidContractError,
     InvalidCurrencyError,
     InvalidFeeRateError,
+    InvalidManualActionError,
+    InvalidTransitionError,
+    ReconciliationResultNotFoundError,
     StaleReconciliationResultError,
 )
 
@@ -148,12 +157,37 @@ def _idempotency_key_reused(request: Request, error: Exception) -> Response:
 
 
 def _stale_reconciliation_result(request: Request, error: Exception) -> Response:
-    # Fixed text: the message quotes the key (ADR-0016). The run was rolled back whole.
+    # One neutral fixed text for the run and the manual actions (ADR-0018): the message
+    # quotes the key or the id. Whatever was attempted was rolled back whole.
     detail = (
-        "another transaction stored a reconciliation result meanwhile; nothing was stored "
-        "and the run can be repeated"
+        "the reconciliation result is not the current result of its key, or it changed "
+        "meanwhile; nothing was stored"
     )
     return _rejected(request, 409, error, detail)
+
+
+def _invalid_transition(request: Request, error: Exception) -> Response:
+    # Fixed text: the message names the statuses (RN-30).
+    detail = (
+        "the action is not allowed from the status of the reconciliation result (RN-30); "
+        "nothing was stored"
+    )
+    return _rejected(request, 409, error, detail)
+
+
+def _reconciliation_result_not_found(request: Request, error: Exception) -> Response:
+    # Fixed text: the message quotes the id.
+    return _rejected(request, 404, error, "reconciliation result not found")
+
+
+def _invalid_manual_action(request: Request, error: Exception) -> Response:
+    # Fixed text: the message may name the author, the reason or a value (ADR-0018).
+    detail = (
+        "the manual action is invalid: reason (up to 1000 characters) and author (up to 128 "
+        "characters, never 'sistema') must be non-blank text, and the discrepancies must fit "
+        "the new status; nothing was stored"
+    )
+    return _rejected(request, 422, error, detail)
 
 
 def _invalid_contract(request: Request, error: Exception) -> Response:
@@ -215,11 +249,20 @@ def _shown_name(part: object) -> str:
     return "".join(_BACKSLASH * 2 if char == _BACKSLASH else _shown_char(char) for char in text)
 
 
+_INVALID_UUID = "Input should be a valid UUID"
+"""Fixed message of an invalid UUID: Pydantic's ``uuid_parsing`` message quotes a character
+of the value (e.g. "found `P` at 0"), and a path parameter must not be echoed (RN-42)."""
+
+
+def _shown_message(item: dict[str, object]) -> str:
+    return _INVALID_UUID if str(item["type"]).startswith("uuid_") else str(item["msg"])
+
+
 def _request_validation(request: Request, exception: Exception) -> Response:
     error = cast(RequestValidationError, exception)  # registered for this type only
     # Location and message only: Pydantic's ``input`` (the value sent) is left out.
     problems = "; ".join(
-        f"{'.'.join(_shown_name(part) for part in item['loc'])}: {item['msg']}"
+        f"{'.'.join(_shown_name(part) for part in item['loc'])}: {_shown_message(item)}"
         for item in error.errors()
     )
     return _rejected(request, 422, error, f"invalid request: {problems}")
@@ -239,6 +282,9 @@ _HANDLERS: dict[type[Exception], Callable[[Request, Exception], Response]] = {
     ConflictingRecordError: conflicting_record_response,
     IdempotencyKeyReusedError: _idempotency_key_reused,
     StaleReconciliationResultError: _stale_reconciliation_result,
+    InvalidTransitionError: _invalid_transition,
+    ReconciliationResultNotFoundError: _reconciliation_result_not_found,
+    InvalidManualActionError: _invalid_manual_action,
     # The more specific InvalidFeeRateError is listed too: Starlette picks by the MRO.
     InvalidContractError: _invalid_contract,
     InvalidFeeRateError: _invalid_fee_rate,

@@ -30,7 +30,7 @@ As regras são verificadas automaticamente pelo **import-linter** (contratos em 
 - **domain** — `Money`, entidades imutáveis (`@dataclass(frozen=True)`), enums de status/divergência, cálculo do líquido esperado, correspondência por chave, motor de conciliação como função pura:
   `reconcile(settlements, ledger_entries, contracts, calendar, reference_date) -> tuple[ReconciliationResult, ...]` (`conciliacao.domain.reconciliation`).
   - A porta `SettlementCalendar` (Protocol) e sua implementação pura `CalendarDaysCalendar` ficam no domínio (`domain/settlement_calendar.py`), e não na `application`: o motor recebe o calendário como parâmetro e o domínio não pode importar `application` (RN-17, [ADR-0007](adr/0007-portas-do-motor-puro-no-dominio.md)). Uma futura `BusinessDaysCalendar` que dependa de I/O (feriados) poderá ser implementada fora do domínio, apenas satisfazendo o Protocol.
-- **application** — casos de uso (`ImportBatch`, `RunReconciliation`, `ListReconciliationResults`, `RegisterAdjustment`, `ListAuditEvents`, `VerifyAuditChain`), portas (`Repository`, `UnitOfWork`, `Clock`, `IdGenerator`), montagem dos eventos de auditoria e do hash encadeado (`AppendAuditEvent`, `canonical_json`, `audit_event_hash`).
+- **application** — casos de uso (`ImportBatch`, `RunReconciliation`, `ListReconciliationResults`, `GetReconciliationResult`, `AdjustResult`, `ResolveDuplicate`, `ReverseResult`, `ListAuditEvents`, `VerifyAuditChain`), portas (`Repository`, `UnitOfWork`, `Clock`, `IdGenerator`), montagem dos eventos de auditoria e do hash encadeado (`AppendAuditEvent`, `canonical_json`, `audit_event_hash`).
 - **infrastructure** — modelos e repositórios SQLAlchemy, migrações Alembic, trigger append-only, parser CSV estrito, relógio do sistema e gerador de UUID4 (`infrastructure/system.py`, únicos leitores do relógio e do gerador aleatório), `pydantic-settings`.
 - **api** — rotas REST, validação de entrada (Pydantic strict), `Idempotency-Key` (RN-22, [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md)), conversão de erros para RFC 9457.
 
@@ -139,11 +139,12 @@ ParsedBatch (domínio: tipo e origem únicos, ao menos um registro, hash no form
   - Chave repetida dentro do arquivo não é tratada no leitor: fica com a RN-21 na importação.
 - **Sem deadlock entre lotes com chaves sobrepostas:** como todo lote grava seus registros na mesma ordem total de chave (comparação de `str` por code point), duas transações nunca esperam uma pela outra em ciclo; no pior caso, a segunda espera a primeira terminar.
 
-## API HTTP (incrementos 6a, 6b, 6c e 7b2)
+## API HTTP (incrementos 6a, 6b, 6c, 7b2 e 7c2)
 
 Decisões no [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md)
-(com a nota do corpo JSON do 6b) e, para as rotas de conciliação e auditoria, no
-[ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md).
+(com a nota do corpo JSON do 6b), para as rotas de conciliação e auditoria no
+[ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md) e, para as ações manuais e a
+consulta por id, no [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md).
 
 | Rota | Incremento | Caso de uso | Sucesso |
 |---|---|---|---|
@@ -152,6 +153,10 @@ Decisões no [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e
 | `GET /contracts` | 6b | `ListContracts` | `200` |
 | `POST /reconciliations` | 7b2 | `RunReconciliation` | `200` |
 | `GET /reconciliation-results` | 7b2 | `ListReconciliationResults` | `200` |
+| `GET /reconciliation-results/{result_id}` | 7c2 | `GetReconciliationResult` | `200` |
+| `POST /reconciliation-results/{result_id}/adjustments` | 7c2 | `AdjustResult` | `201` |
+| `POST /reconciliation-results/{result_id}/resolutions` | 7c2 | `ResolveDuplicate` | `201` |
+| `POST /reconciliation-results/{result_id}/reversals` | 7c2 | `ReverseResult` | `201` |
 | `GET /audit-events` | 7b2 | `ListAuditEvents` | `200` |
 | `GET /audit-events/verification` | 7b2 | `VerifyAuditChain` | `200` (íntegra ou não) |
 
@@ -194,7 +199,7 @@ POST /reconciliations   (corpo: JSON {"reference_date": "AAAA-MM-DD"}; sem query
                                    #   reference_date ausente ou fora de AAAA-MM-DD → 422
   → to_reference_date (mappers)    # date puro (parse_iso_date)
   → RunReconciliation(uow, clock, ids).execute(reference_date, correlation_id da requisição)
-                                   #   StaleReconciliationResultError → 409 com texto fixo
+                                   #   StaleReconciliationResultError → 409 com o texto neutro
   → 200 [{source, transaction_id, status, outcome}]   # uma por chave, em ordem de chave
   # Idempotency-Key: ignorado (não validado nem guardado); o reprocessamento é seguro pela RN-23
 
@@ -203,6 +208,33 @@ GET /reconciliation-results   (sem query)
                                                                   #   chave é o vigente
   → 200 [{result_id, source, transaction_id, status, discrepancies, reference_date,
           previous_result_id}]   # só os vigentes, em ordem de chave
+
+GET /reconciliation-results/{result_id}   (sem query; ADR-0018)
+  → reject_query_parameters        # 422 da query antes do 422 do result_id
+  → result_id: UUID                # validado pelo FastAPI depois das dependências; não UUID → 422
+                                   #   com texto fixo (sem o caractere que o Pydantic citaria)
+  → GetReconciliationResult.execute   # find_by_id; inexistente → 404
+  → 200 {result_id, ...}           # qualquer resultado, vigente ou não; mesmo schema, sem is_current
+  # Idempotency-Key: ignorado
+
+POST /reconciliation-results/{result_id}/adjustments | resolutions | reversals   (corpo JSON; ADR-0018)
+  → CorrelationIdMiddleware
+  → read_json_body                 # 415 / 413, como em POST /contracts
+  → reject_query_parameters        # qualquer parâmetro de query → 422
+  → result_id: UUID                # não UUID → 422 (texto fixo)
+  → idempotency_key (RN-22)        # no endpoint: cabeçalho repetido ou fora do formato → 422
+  → parse_json_body(ManualActionIn | ResolutionIn)   # tipos e valores fechados; JSON inválido,
+                                   #   chave repetida, campo desconhecido ou ausente, new_status
+                                   #   fora de CONCILIADO/DIVERGENTE → 422
+  → sem chave: AdjustResult | ResolveDuplicate | ReverseResult .execute(...)
+                                   #   ManualCorrection antes de abrir a UoW → 422 (texto fixo)
+    com chave: X.correction(...)   # ManualCorrection antes de reivindicar a chave → 422
+               → run_idempotently(path_params={"result_id": result_id})
+                   → RunIdempotently: claim da chave → X.apply(transação, ...) → só o 201 é
+                     guardado; 404/409/422 desfazem a reivindicação
+  # dentro da ação: RECONRUN → find_by_id (404) → vigente? (409 neutro) → transição (409)
+  #   → resultado novo + evento manual (AUDITCHN), correlation_id = X-Correlation-ID
+  → 201 {result_id, ...}           # o resultado NOVO, sem Location; o evento não vai na resposta
 
 GET /audit-events   (sem query)
   → reject_query_parameters → ListAuditEvents.execute
@@ -219,20 +251,21 @@ GET /audit-events/verification   (sem query)
   - `app.py`: raiz de composição (`create_app(session_factory)`) e, junto com `main.py` (que usa as fábricas de engine e de sessão), um dos **únicos** módulos da `api` que importam a `infrastructure` (`SqlAlchemyUnitOfWork`, `parse_batch_csv`, `DEFAULT_MAX_BYTES`, `SystemClock` e `Uuid4Generator`). Guarda as implementações num `Wiring` em `app.state`.
   - `main.py`: `conciliacao.api.main:app`; lê `DATABASE_URL` do ambiente na inicialização (sem ela, `RuntimeError` com mensagem clara) e configura os logs JSON (`logs.py`). `pydantic-settings` fica para o item 8.
   - `dependencies.py`: `get_unit_of_work` (UoW nova por requisição; o caso de uso abre e fecha a transação), `get_batch_parser`, `get_clock` e `get_id_generator` (o `Wiring` guarda `SystemClock` e `Uuid4Generator`; os testes os trocam por `FakeClock` e `SequentialIdGenerator`), `read_csv_body` e `read_json_body` (que compartilham a leitura em streaming com limite, `_read_limited_body`), `require_json_media_type`, `parse_json_body` (decodifica o JSON recusando chaves repetidas e valida com o schema), `reject_query_parameters` (rotas sem query) e `reject_repeated_query_parameters` (`POST /batches`). Os testes trocam a UoW, o parser, o relógio ou o gerador de IDs por `app.dependency_overrides`.
-  - `routes/reconciliations.py` (`POST /reconciliations` e `GET /reconciliation-results`) e `routes/audit.py` (`GET /audit-events` e `GET /audit-events/verification`), no 7b2: rotas finas e síncronas, cada uma com um caso de uso; o corpo do `POST` é lido e validado como o de `POST /contracts`, e o `correlation_id` da requisição vai para o caso de uso. Os schemas de resposta usam os enums do domínio e da aplicação (valores em português para status, tipo de evento e entidade).
+  - `routes/manual_actions.py` (7c2): as três ações manuais, finas, com `Idempotency-Key` opcional; sem chave chamam `execute` (transação própria), com chave constroem o `ManualCorrection` pelo `correction` do caso de uso e rodam `apply` dentro do `RunIdempotently`. O corpo é documentado no OpenAPI por `openapi_extra`, com as referências aos enums apontando para `#/components/schemas`.
+  - `routes/reconciliations.py` (`POST /reconciliations`, `GET /reconciliation-results` e, no 7c2, `GET /reconciliation-results/{result_id}`) e `routes/audit.py` (`GET /audit-events` e `GET /audit-events/verification`), no 7b2: rotas finas e síncronas, cada uma com um caso de uso; o corpo do `POST` é lido e validado como o de `POST /contracts`, e o `correlation_id` da requisição vai para o caso de uso. Os schemas de resposta usam os enums do domínio e da aplicação (valores em português para status, tipo de evento e entidade).
   - `routes/batches.py` e `routes/contracts.py`: rotas finas e síncronas (`def`, [ADR-0006](adr/0006-execucao-sincrona.md)). Validam, chamam **um** caso de uso (`ImportBatch`, `RegisterContract` ou `ListContracts`; com `Idempotency-Key`, o mesmo caso de uso dentro de `RunIdempotently`, por `run_idempotently`) e mapeiam a resposta. O corpo de `POST /contracts` não é parâmetro de corpo do FastAPI (que o decodificaria antes das dependências, sem limite e aceitando chave repetida): é lido por `read_json_body` e validado por `parse_json_body` no endpoint, depois da verificação da chave, e continua documentado no OpenAPI por `openapi_extra` com o schema de `ContractIn`.
   - `idempotency.py`: `run_idempotently` (monta o `IdempotentRequest` com o escopo da rota e o `request_fingerprint`, chama `RunIdempotently` e devolve os bytes guardados como `Response`), `stored_json` (resposta de sucesso serializada como o FastAPI faria) e `IDEMPOTENCY_KEY_OPENAPI` (o cabeçalho no OpenAPI). `application/idempotency.py`: `is_valid_idempotency_key`, `request_fingerprint`, `IdempotentRequest` e o caso de uso `RunIdempotently`.
   - `application/contracts.py`: casos de uso `RegisterContract` (grava o `Contract` já validado pelo domínio, numa transação) e `ListContracts` (todos, em ordem de inserção, RN-16). Não há regra de identidade de contrato: duplicados e sobrepostos são gravados, e a RN-06 escolhe o vigente na conciliação.
   - `schemas.py` (Pydantic `strict`, `extra="forbid"`, `frozen`) e `mappers.py` (`settlements`/`ledger_entries` ↔ `BatchType`, resultado → resposta, issues → `errors`, `ContractIn` → `Contract` e `Contract` → resposta com taxa em 6 casas e valores em 2, por `quantize` com `Inexact` capturado, que nunca arredonda).
   - `domain/input_formats.py`: formatos estritos de texto da entrada (`parse_amount`, `parse_fee_rate`, `parse_iso_date`, `source_problems`), usados pelo leitor CSV e pela API. Fica no **domínio** (biblioteca padrão pura) porque é a única camada que `api` e `infrastructure` podem importar: a `api` não importa a infraestrutura (ADR-0001), e as duas bordas precisam das mesmas regras da RN-41, escritas uma vez. Erros com motivo fixo, sem eco do valor.
-  - `errors.py`: handler central RFC 9457 (`application/problem+json`, `type` `about:blank`, `title` = frase do status, `status`, `detail`, `instance` = `urn:uuid:<correlation_id>`): `BatchValidationError` → 422 com `errors: [{line, field, message}]` (até 1.001 itens); `InvalidBatchError`, validação da query e do corpo JSON → 422; `InvalidContractError`, `InvalidFeeRateError`, `CurrencyMismatchError` e `InvalidCurrencyError` (contratos) → 422 com texto fixo; `ConflictingRecordError` → 409 (`conflicting_record_response`, público para ser guardado pela RN-22); `IdempotencyKeyReusedError` → 409 com texto fixo, sem ecoar a chave; `StaleReconciliationResultError` → 409 com texto fixo, sem a mensagem (que cita a chave); tamanho → 413; Content-Type → 415; demais erros HTTP do framework (rota inexistente 404, método 405) → o próprio status.
+  - `errors.py`: handler central RFC 9457 (`application/problem+json`, `type` `about:blank`, `title` = frase do status, `status`, `detail`, `instance` = `urn:uuid:<correlation_id>`): `BatchValidationError` → 422 com `errors: [{line, field, message}]` (até 1.001 itens); `InvalidBatchError`, validação da query e do corpo JSON → 422; `InvalidContractError`, `InvalidFeeRateError`, `CurrencyMismatchError` e `InvalidCurrencyError` (contratos) → 422 com texto fixo; `ConflictingRecordError` → 409 (`conflicting_record_response`, público para ser guardado pela RN-22); `IdempotencyKeyReusedError` → 409 com texto fixo, sem ecoar a chave; `StaleReconciliationResultError` → 409 com um texto neutro único para todas as rotas (7c2), sem a mensagem (que cita a chave ou o id); `InvalidTransitionError` → 409, `ReconciliationResultNotFoundError` → 404 e `InvalidManualActionError` → 422, todos com texto fixo (7c2); UUID inválido no caminho → 422 com mensagem fixa (a do Pydantic cita um caractere do valor); tamanho → 413; Content-Type → 415; demais erros HTTP do framework (rota inexistente 404, método 405) → o próprio status.
   - `correlation.py`: middleware ASGI que gera o `correlation_id` (ignora o valor enviado pelo cliente), o vincula às contextvars do structlog, devolve `X-Correlation-ID` em todas as respostas e registra `request_finished` (método, caminho e status). É o **único** `except Exception` (RN-42): registra `unhandled_error` com o `correlation_id`, o tipo da exceção e os locais do traceback, sem a mensagem, e responde 500 genérico.
 - **Sem eco do lote nem do corpo** (RN-41, RN-42): respostas e logs nunca trazem conteúdo do arquivo nem valores do JSON enviado (as mensagens dos erros de contrato do domínio também viram textos fixos). As mensagens de `ConflictingRecordError` e `InvalidBatchError` podem citar chaves ou valores, então viram textos fixos; as mensagens das issues já não ecoam conteúdo; a mensagem de exceções inesperadas não é logada (erros do banco carregam os parâmetros do SQL).
 - **Query estrita (RN-41):** parâmetro desconhecido → 422 (`extra="forbid"`); parâmetro repetido, como `?source=a&source=b`, → 422 pela dependência de rota `reject_repeated_query_parameters` (que depende de `read_csv_body`, em cache por requisição, para que 415/413 venham antes de qualquer 422 da query, como os demais erros de query) (o FastAPI ficaria com um dos valores em silêncio), mesmo com valores iguais; `source` com mais de 128 caracteres → 422.
 - **Contrato do import-linter:** `API: só app.py e main.py importam infraestrutura e persistência` (`forbidden`, fonte `conciliacao.api`, proibidos `conciliacao.infrastructure`, `sqlalchemy`, `psycopg` e `alembic`). Só os imports de `app.py` e `main.py` são ignorados, então todo módulo novo da `api` já fica coberto sem precisar ser listado. Um segundo contrato, `API: só main.py importa a raiz de composição (app.py)`, proíbe `conciliacao.api.app` em todo o pacote (fonte `conciliacao.api.*`, que cobre cada módulo e subpacote, inclusive os novos; com a fonte `conciliacao.api`, que contém o próprio `app`, o import-linter pularia o par), com exceção de `main.py`, fechando o caminho indireto (um módulo da `api` que importasse `app` alcançaria a infraestrutura por ele).
 - **Corpo JSON (RN-41, 6b):** no máximo 64 KiB (`MAX_JSON_BODY_BYTES` = 65.536 bytes), lido em streaming sem confiar no `Content-Length` (413); chave repetida em qualquer nível do JSON → 422 com o nome da chave, mesmo com valores iguais (coerente com colunas CSV e parâmetros de query repetidos); JSON que o decodificador recusa (malformado, bytes que não são UTF-8/16/32, inteiro com mais de 4.300 dígitos, aninhamento profundo) → 422, nunca 500; corpo que não é objeto JSON → 422 com texto fixo, sem o nome interno do schema; origem com surrogate (U+D800 a U+DFFF, só alcançável por escape JSON) → 422, em vez de 500 no banco. Ordem: 415 → 413 → 422 da query → 422 do corpo. Prazos (`settlement_days`, `date_tolerance_days`) vão de 0 a 2.147.483.647, o limite da coluna `INTEGER`, e acima disso são 422 na borda, antes do banco (sem teto de negócio menor).
 - **Nomes no `detail` dos 422:** nomes de chaves do corpo e de parâmetros de query, que vêm do cliente, são cortados em 64 caracteres (com `…`), têm a barra invertida literal duplicada e os caracteres não imprimíveis (controles como NUL, quebras de linha, caracteres de formatação, surrogates) escapados como `\uXXXX`; valores nunca aparecem.
-- **`Idempotency-Key` (RN-22, incremento 6c, [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md)):** opcional em `POST /batches` e `POST /contracts`; sem ele, as rotas seguem o caminho anterior (`ImportBatch.execute` / `RegisterContract.execute`) e não tocam em `idempotency_keys`. Com ele:
+- **`Idempotency-Key` (RN-22, incremento 6c, [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md); ações manuais no 7c2, [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md)):** opcional em `POST /batches`, `POST /contracts` e nas três ações manuais; sem ele, as rotas seguem o caminho anterior (`ImportBatch.execute` / `RegisterContract.execute`) e não tocam em `idempotency_keys`. Com ele:
 
   ```
   415 → 413 → 422 query → idempotency_key (422) → 422 corpo        # nada disso é guardado
@@ -249,13 +282,15 @@ GET /audit-events/verification   (sem query)
       → Response(bytes guardados, status, media type)   # X-Correlation-ID novo (middleware)
   ```
 
-  - Escopo por rota: `método + caminho` da rota casada (`request.scope["route"].path`).
+  - Escopo: `método + caminho concreto` (7c2): o modelo da rota casada (`route.path_format`) com cada parâmetro de caminho no valor validado, em forma canônica (UUID em minúsculas com hífens), ex.: `POST /reconciliation-results/<uuid>/adjustments`. Grafias diferentes do mesmo id, percent-encoding e prefixo de proxy (`root_path`) não mudam o escopo; para `/batches` e `/contracts`, sem parâmetros, o valor é o mesmo de antes (`POST /batches`, `POST /contracts`).
+  - Ordem dos locks com chave: linha da chave (`idempotency_keys`) → `RECONRUN` → `AUDITCHN` (ações manuais); sem chave, `RECONRUN` → `AUDITCHN`.
   - Formato da chave: 1 a 128 caracteres de `0x21` a `0x7E` (sem espaço); cabeçalho repetido → 422; o `detail` nomeia `header.Idempotency-Key` e nunca o valor; a chave não é logada.
-  - Respostas guardadas: `201`, `200` (reimportação, RN-20) e o `409` de `ConflictingRecordError`, como bytes; a resposta nova e a repetida são idênticas (inclusive o `instance` do 409, que é o da primeira requisição).
+  - Respostas guardadas: `201`, `200` (reimportação, RN-20) e o `409` de `ConflictingRecordError`, como bytes (nas ações manuais, só o `201`: `404`, `409` e `422` de negócio desfazem a reivindicação); a resposta nova e a repetida são idênticas (inclusive o `instance` do 409, que é o da primeira requisição).
   - `stored_json` serializa o schema de resposta com o mesmo `JSONResponse` do FastAPI, então o corpo com chave é byte a byte igual ao sem chave.
   - O cabeçalho é documentado no OpenAPI por `openapi_extra` (`IDEMPOTENCY_KEY_OPENAPI`).
-- **Rotas de conciliação e auditoria (7b2, ADR-0016):** `POST /reconciliations` sem `Idempotency-Key` (a RN-22 cita só `/batches` e `/contracts`; o cabeçalho é ignorado, como em `GET /contracts`, e o reprocessamento é seguro pela RN-23); `200` com a lista por chave, sem resumo agregado; `GET /reconciliation-results` só com os vigentes; as quatro rotas sem query e sem paginação; a verificação da cadeia responde `200` também quando a cadeia está quebrada. `InvalidReferenceDateError` é inalcançável pela API (o schema só produz `date` puro). Testes com fakes em `tests/unit/api/test_reconciliation_routes.py` e `tests/unit/api/test_audit_routes.py`; no PostgreSQL, `tests/e2e/test_reconciliation_api.py` (ponta a ponta, `POST` seguido dos três `GET`, adulteração apontada pela verificação).
-- **Sem autenticação** (decisão da usuária, MVP): a API não deve ser exposta publicamente sem uma camada de autenticação à frente.
+- **Rotas de conciliação e auditoria (7b2, ADR-0016):** `POST /reconciliations` sem `Idempotency-Key` (não está entre as rotas da RN-22; o cabeçalho é ignorado, como em `GET /contracts`, e o reprocessamento é seguro pela RN-23); `200` com a lista por chave, sem resumo agregado; `GET /reconciliation-results` só com os vigentes; as quatro rotas sem query e sem paginação; a verificação da cadeia responde `200` também quando a cadeia está quebrada. `InvalidReferenceDateError` é inalcançável pela API (o schema só produz `date` puro). Testes com fakes em `tests/unit/api/test_reconciliation_routes.py` e `tests/unit/api/test_audit_routes.py`; no PostgreSQL, `tests/e2e/test_reconciliation_api.py` (ponta a ponta, `POST` seguido dos três `GET`, adulteração apontada pela verificação).
+- **Ações manuais e consulta por id (7c2, ADR-0018):** sub-rota por ação; `201` com o resultado novo, sem `Location`; `GET /reconciliation-results/{result_id}` devolve qualquer resultado (vigente ou não), sem `is_current`. Ordem: `415` → `413` → `422` query → `422` `result_id` → `422` chave → `422` corpo → `422` domínio → lock, leitura e efeito. Testes com fakes em `tests/unit/api/test_manual_action_routes.py`; no PostgreSQL, `tests/e2e/test_manual_actions_api.py` (importar → conciliar → cada ação → consulta por id do original e do novo → cadeia íntegra e `hash` recalculado; concorrência com a mesma chave e com chaves diferentes).
+- **Sem autenticação** (decisão da usuária, MVP): a API não deve ser exposta publicamente sem uma camada de autenticação à frente. Nas ações manuais, o autor é o informado no corpo; a identidade fica sob responsabilidade do cliente (ADR-0018).
 
 ## Execução da conciliação (incremento 7b1)
 
@@ -288,9 +323,11 @@ RunReconciliation.execute(reference_date, correlation_id)   # application/reconc
 - **Verificação da cadeia tolerante a linhas ilegíveis:** `AuditEventRepository.list_for_verification` devolve `UnreadableAuditEvent(event_id)` para a linha que o domínio recusa (ex.: autor só com `U+00A0`). No PostgreSQL o instante é lido em UTC e só quando o Python o representa (senão `NULL`), então `'infinity'` ou ano 10000 não derrubam o driver; `VerifyAuditChain` aponta a linha como `INVALID_CONTENT`.
 - **Testes:** unitários com fakes (`tests/unit/application/test_run_reconciliation.py`); no PostgreSQL (`tests/integration/test_run_reconciliation.py`), ponta a ponta, duas execuções simultâneas (a segunda espera a chave `RECONRUN` em `pg_locks`), corrida com escritor sem lock e tradução restrita do erro de integridade; adulteração com `INVALID_CONTENT` em `tests/integration/test_audit_trail.py`.
 
-## Ações manuais de ajuste, resolução e estorno (incremento 7c1)
+## Ações manuais de ajuste, resolução e estorno (incrementos 7c1 e 7c2)
 
-Decisões no [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md) (`Aceito`). Só domínio e aplicação: **não há rotas HTTP** no 7c1 (ficam para o 7c2). O motor não foi alterado.
+Decisões no [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md) (`Aceito`, domínio e aplicação, 7c1) e no [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md) (`Aceito`, rotas HTTP, 7c2; ver [API HTTP](#api-http-incrementos-6a-6b-6c-7b2-e-7c2)). O motor não foi alterado.
+
+Cada caso de uso roda de duas formas, com o mesmo comportamento: `execute` (abre a UoW, aplica e faz commit) ou `correction(...)` seguido de `apply(transação, result_id, correção, correlation_id)` (na UoW já aberta pelo chamador, sem commit; usado pelo `RunIdempotently` quando há `Idempotency-Key`). `apply` recusa, com `ValueError` e antes de qualquer lock, a correção de outra ação (erro de programação).
 
 ```
 AdjustResult.execute(result_id, reason, author, correlation_id)             # DIVERGENTE → CONCILIADO

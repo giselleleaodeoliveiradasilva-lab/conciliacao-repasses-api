@@ -155,10 +155,11 @@ O primeiro status cujas condições forem satisfeitas é o resultado.
 - Registro já existente **com conteúdo diferente** → `ConflictingRecordError`; nada é sobrescrito. Se o erro ocorrer em um lote, o lote inteiro é rejeitado (atômico).
 
 ### RN-22 — `Idempotency-Key` na API
-- Endpoints que alteram estado (`POST /batches` e `POST /contracts`) aceitam o cabeçalho `Idempotency-Key`.
+- Endpoints que alteram estado aceitam o cabeçalho `Idempotency-Key`: `POST /batches`, `POST /contracts` e as ações manuais sobre um resultado (RN-30): `POST /reconciliation-results/{result_id}/adjustments`, `POST /reconciliation-results/{result_id}/resolutions` e `POST /reconciliation-results/{result_id}/reversals`.
 - O cabeçalho é **opcional**: sem ele, a rota se comporta como sem idempotência de requisição (em lotes, a RN-20 continua valendo).
 - Formato da chave: de 1 a 128 caracteres ASCII imprimíveis, de `0x21` (`!`) a `0x7E` (`~`). O espaço (`0x20`) **não** é aceito. Chave fora do formato, ou o cabeçalho enviado mais de uma vez, → `422`, sem ecoar o valor.
 - Escopo: a chave vale **por rota** (método + caminho). A mesma chave em outra rota é outra entrada.
+  - "Caminho" é o caminho **concreto** da requisição, com cada parâmetro de caminho no valor validado e em forma canônica (identificador UUID em minúsculas com hífens), sem prefixo de proxy e sem query: `POST /reconciliation-results/<uuid>/adjustments`. A mesma chave com outro `result_id` é outra entrada e executa a ação; o mesmo id escrito de outra forma (maiúsculas, sem hífens, percent-encoding) é a mesma entrada.
 - "Mesmo corpo" = mesma requisição, identificada pelo `SHA-256` de uma serialização canônica que inclui:
   - os bytes exatos do corpo (um JSON com outra ordem de chaves ou outros espaços é outra requisição);
   - os parâmetros de query, como pares decodificados e ordenados (`?source=a` e `?source=%61` são a mesma requisição);

@@ -1,16 +1,19 @@
-"""``POST /reconciliations`` and ``GET /reconciliation-results`` (RN-16, RN-23, RN-30, RN-31,
-RN-40, RN-41; ADR-0015, ADR-0016).
+"""``POST /reconciliations``, ``GET /reconciliation-results`` and
+``GET /reconciliation-results/{result_id}`` (RN-16, RN-23, RN-30, RN-31, RN-40, RN-41;
+ADR-0015, ADR-0016, ADR-0018).
 
-Thin routes: each validates the request, calls one use case (`RunReconciliation` or
-`ListReconciliationResults`) and maps the result. Errors leave as exceptions and are mapped
-by `conciliacao.api.errors` (RN-42). Neither route takes query parameters: any given is
-refused with 422, as in ``/contracts``.
+Thin routes: each validates the request, calls one use case (`RunReconciliation`,
+`ListReconciliationResults` or `GetReconciliationResult`) and maps the result. Errors leave
+as exceptions and are mapped by `conciliacao.api.errors` (RN-42). No route takes query
+parameters: any given is refused with 422, as in ``/contracts``. The manual actions on a
+result are in `conciliacao.api.routes.manual_actions`.
 
 The body of ``POST /reconciliations`` is read and validated as the body of
 ``POST /contracts`` (`read_json_body`, then `parse_json_body` in the endpoint), so the order
 is 415 -> 413 -> 422 of the query -> 422 of the body. The route takes no
-``Idempotency-Key`` (RN-22 lists only ``/batches`` and ``/contracts``): the header is ignored,
-as in the routes without idempotency, and a rerun is answered by RN-23 itself (ADR-0016).
+``Idempotency-Key`` (it is not among the routes of RN-22): the header is ignored, as in the
+routes without idempotency, and a rerun is answered by RN-23 itself (ADR-0016). The reads
+ignore it too.
 """
 
 from typing import Annotated
@@ -39,7 +42,11 @@ from conciliacao.api.schemas import (
     ReconciliationResultResponse,
 )
 from conciliacao.application.ports import Clock, IdGenerator, UnitOfWork
-from conciliacao.application.reconciliation import ListReconciliationResults, RunReconciliation
+from conciliacao.application.reconciliation import (
+    GetReconciliationResult,
+    ListReconciliationResults,
+    RunReconciliation,
+)
 
 router = APIRouter()
 
@@ -115,3 +122,25 @@ def list_reconciliation_results(
         to_reconciliation_result_response(result)
         for result in ListReconciliationResults(uow).execute()
     ]
+
+
+@router.get(
+    "/reconciliation-results/{result_id}",
+    response_model=ReconciliationResultResponse,
+    dependencies=[Depends(reject_query_parameters)],
+    summary="Consulta um resultado pelo id, vigente ou não",
+    responses={
+        status.HTTP_404_NOT_FOUND: _problem("Nenhum resultado com esse result_id."),
+        status.HTTP_422_UNPROCESSABLE_CONTENT: _problem(
+            "Parâmetro de query ou result_id que não é UUID (RN-41)."
+        ),
+    },
+)
+def get_reconciliation_result(
+    result_id: UUID,
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+) -> ReconciliationResultResponse:
+    """The stored result `result_id`, current or not (RN-30: corrected results stay
+    preserved and consultable), in the format of the listing and without telling whether it
+    is the current one (ADR-0018)."""
+    return to_reconciliation_result_response(GetReconciliationResult(uow).execute(result_id))

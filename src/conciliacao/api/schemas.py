@@ -230,6 +230,79 @@ class ReconciliationIn(BaseModel):
     reference_date: IsoDateText
 
 
+class ManualActionIn(BaseModel):
+    """Body of the adjustment and of the reversal of a result (RN-30, RN-31; ADR-0018).
+
+    Only the types are checked here: non-blank text, the limits (reason up to 1,000
+    characters, author up to 128) and the refusal of the engine author ``sistema`` are
+    domain rules (`ManualCorrection`, 422 with a fixed text). There is no authentication in
+    the MVP: the author is what the client states.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    reason: Annotated[
+        str, Field(description="Motivo: texto não vazio, até 1.000 caracteres (RN-30).")
+    ]
+    author: Annotated[
+        str,
+        Field(
+            description="Autor: texto não vazio, até 128 caracteres; 'sistema' é recusado "
+            "(RN-31). Informado pelo cliente, sem autenticação no MVP."
+        ),
+    ]
+
+
+# Discrepancy types travel as their (Portuguese) values. The model is strict, and a strict
+# enum only accepts enum instances, never the JSON string: this field alone is lax, which
+# still refuses anything but one of the exact values (e.g. "valor").
+LaxDiscrepancy = Annotated[DiscrepancyType, Field(strict=False)]
+
+# Status a DUPLICADO result may be resolved into (RN-14, RN-30), as a literal of strings and
+# not a subset of `ReconciliationStatus`: a literal of enum members refuses the JSON string
+# and does not take ``strict=False``. A plain alias, not a ``type`` statement, so that OpenAPI
+# shows the two values in the body instead of a component of its own. The route converts it
+# to `ReconciliationStatus`.
+ResolutionStatus = Literal["CONCILIADO", "DIVERGENTE"]
+
+
+class ResolutionIn(BaseModel):
+    """Body of the resolution of a ``DUPLICADO`` result (RN-11 to RN-14, RN-30; ADR-0018).
+
+    `new_status` must be ``CONCILIADO`` or ``DIVERGENTE``, as exact JSON strings; any other
+    value (``PENDENTE``, ``DUPLICADO``, ``conciliado``) is refused here, a 422 of the body
+    before the domain, the claim of the key and any lock or read (ADR-0018 D7). The domain
+    still refuses those transitions (RN-30) as a defense. `discrepancies` is optional (``[]``
+    when omitted); for ``DIVERGENTE`` at least one is needed, and the rules on them, on the
+    reason and on the author are checked by the domain (`ManualCorrection`, 422), as in
+    `ManualActionIn`.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    new_status: Annotated[
+        ResolutionStatus,
+        Field(description="CONCILIADO ou DIVERGENTE; qualquer outro valor é recusado (422)."),
+    ]
+    discrepancies: Annotated[
+        list[LaxDiscrepancy],
+        Field(
+            description="Opcional (padrão []). Para DIVERGENTE: ao menos uma, sem repetição, "
+            "sem DUPLICIDADE e sem VALOR junto de MOEDA; para CONCILIADO: nenhuma."
+        ),
+    ] = []
+    reason: Annotated[
+        str, Field(description="Motivo: texto não vazio, até 1.000 caracteres (RN-30).")
+    ]
+    author: Annotated[
+        str,
+        Field(
+            description="Autor: texto não vazio, até 128 caracteres; 'sistema' é recusado "
+            "(RN-31). Informado pelo cliente, sem autenticação no MVP."
+        ),
+    ]
+
+
 class ContractResponse(BaseModel):
     """A stored contract, in the same format for ``POST`` and ``GET /contracts``.
 
@@ -271,8 +344,11 @@ class ReconciledKeyResponse(BaseModel):
 
 
 class ReconciliationResultResponse(BaseModel):
-    """The current stored result of one key (RN-12, RN-30; ADR-0016).
+    """A stored result of one key (RN-12, RN-30; ADR-0016, ADR-0018).
 
+    The same format in ``GET /reconciliation-results`` (the current result of each key),
+    ``GET /reconciliation-results/{result_id}`` (any result, current or not, with no field
+    telling which) and the answer of the manual actions (the new result).
     `discrepancies` keeps the fixed order of `DiscrepancyType` (may be empty);
     `previous_result_id` is ``null`` for the first result of the key.
     """

@@ -179,3 +179,16 @@ valor vai no JSON); os schemas continuam sem uso no domínio.
   só dos vigentes no banco; uma regra que peça idempotência de requisição na conciliação, filtros
   de consulta ou o histórico de uma chave; ou a decisão de mapear `DateOutOfRangeError` para um
   status de cliente.
+
+## Nota (incremento 7c2, acréscimo — a decisão acima não muda)
+- **Consulta por id:** o [ADR-0018](0018-rotas-http-das-acoes-manuais.md) acrescentou
+  `GET /reconciliation-results/{result_id}` (`GetReconciliationResult`), que devolve qualquer
+  resultado, vigente ou não (RN-30), no schema de `GET /reconciliation-results`, sem campo de
+  vigência; a listagem continua só com os vigentes.
+- **Texto do `409` (Q6):** o `detail` de `StaleReconciliationResultError` passou a ser um texto
+  neutro único para todas as rotas, inclusive `POST /reconciliations`: `the reconciliation result
+  is not the current result of its key, or it changed meanwhile; nothing was stored`. O texto
+  anterior ("... and the run can be repeated") não servia para as ações manuais. O status e a
+  ausência de eco não mudam; repetir a execução continua seguro (RN-23).
+- A RN-22 passou a listar as três ações manuais; `POST /reconciliations` continua sem
+  `Idempotency-Key`.
