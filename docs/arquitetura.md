@@ -160,6 +160,8 @@ consulta por id, no [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md).
 | `POST /reconciliation-results/{result_id}/reversals` | 7c2 | `ReverseResult` | `201` |
 | `GET /audit-events` | 7b2 | `ListAuditEvents` | `200` |
 | `GET /audit-events/verification` | 7b2 | `VerifyAuditChain` | `200` (íntegra ou não) |
+| `GET /exports/reconciliation-results.csv` | 8b | `ListReconciliationResults` | `200` (CSV) |
+| `GET /exports/audit-events.csv` | 8b | `ListAuditEvents` | `200` (CSV) |
 
 ```
 POST /batches?source=...&batch_type=settlements|ledger_entries   (corpo: CSV cru, Content-Type: text/csv)
@@ -246,6 +248,16 @@ GET /audit-events   (sem query)
 GET /audit-events/verification   (sem query)
   → reject_query_parameters → VerifyAuditChain.execute
   → 200 {intact, event_id, position, issue}   # também com a cadeia quebrada: é um relatório
+
+GET /exports/reconciliation-results.csv | /exports/audit-events.csv   (sem query; 8b, ADR-0020)
+  → reject_query_parameters        # qualquer parâmetro de query → 422
+  → ListReconciliationResults | ListAuditEvents .execute   # as mesmas leituras das listagens JSON;
+                                   #   linha ilegível → UnreadableStoredRecordError → 500 próprio
+  → reconciliation_results_csv | audit_events_csv (api/csv_export.py)
+                                   # linhas pelos mapeadores JSON; write_csv: BOM + UTF-8,
+                                   #   QUOTE_ALL, CRLF, texto protegido (RN-43), Money sem prefixo
+  → 200 text/csv; charset=utf-8, Content-Disposition: attachment; filename="<nome fixo>.csv"
+                                   # corpo inteiro, sem streaming
 ```
 
 - **Módulos** (`src/conciliacao/api/`):
@@ -254,6 +266,7 @@ GET /audit-events/verification   (sem query)
   - `dependencies.py`: `get_unit_of_work` (UoW nova por requisição; o caso de uso abre e fecha a transação), `get_batch_parser`, `get_clock` e `get_id_generator` (o `Wiring` guarda `SystemClock` e `Uuid4Generator`; os testes os trocam por `FakeClock` e `SequentialIdGenerator`), `read_csv_body` e `read_json_body` (que compartilham a leitura em streaming com limite, `_read_limited_body`), `require_json_media_type`, `parse_json_body` (decodifica o JSON recusando chaves repetidas e valida com o schema), `reject_query_parameters` (rotas sem query) e `reject_repeated_query_parameters` (`POST /batches`). Os testes trocam a UoW, o parser, o relógio ou o gerador de IDs por `app.dependency_overrides`.
   - `routes/manual_actions.py` (7c2): as três ações manuais, finas, com `Idempotency-Key` opcional; sem chave chamam `execute` (transação própria), com chave constroem o `ManualCorrection` pelo `correction` do caso de uso e rodam `apply` dentro do `RunIdempotently`. O corpo é documentado no OpenAPI por `openapi_extra`, com as referências aos enums apontando para `#/components/schemas`.
   - `routes/reconciliations.py` (`POST /reconciliations`, `GET /reconciliation-results` e, no 7c2, `GET /reconciliation-results/{result_id}`) e `routes/audit.py` (`GET /audit-events` e `GET /audit-events/verification`), no 7b2: rotas finas e síncronas, cada uma com um caso de uso; o corpo do `POST` é lido e validado como o de `POST /contracts`, e o `correlation_id` da requisição vai para o caso de uso. Os schemas de resposta usam os enums do domínio e da aplicação (valores em português para status, tipo de evento e entidade).
+  - `routes/exports.py` e `csv_export.py` (8b, [ADR-0020](adr/0020-exportacao-csv-segura.md)): as duas exportações CSV, finas, com os mesmos casos de uso das listagens JSON. O escritor (`write_csv`, `protect_text`) e as colunas ficam na `api`, não na infraestrutura: o CSV é a representação HTTP de uma leitura, como o JSON, só usa a biblioteca padrão e o `Money` do domínio, sem I/O; na infraestrutura, a `api` só o alcançaria por uma porta nova e injeção pelo `Wiring`. Texto que comece com `=`, `+`, `-`, `@`, TAB ou CR recebe `'` (RN-43); `Money` sai com 2 casas, sem prefixo; toda outra coluna (UUID, datas, enums, hashes) é texto e passa pela proteção, inócua nesses formatos.
   - `routes/batches.py` e `routes/contracts.py`: rotas finas e síncronas (`def`, [ADR-0006](adr/0006-execucao-sincrona.md)). Validam, chamam **um** caso de uso (`ImportBatch`, `RegisterContract` ou `ListContracts`; com `Idempotency-Key`, o mesmo caso de uso dentro de `RunIdempotently`, por `run_idempotently`) e mapeiam a resposta. O corpo de `POST /contracts` não é parâmetro de corpo do FastAPI (que o decodificaria antes das dependências, sem limite e aceitando chave repetida): é lido por `read_json_body` e validado por `parse_json_body` no endpoint, depois da verificação da chave, e continua documentado no OpenAPI por `openapi_extra` com o schema de `ContractIn`.
   - `idempotency.py`: `run_idempotently` (monta o `IdempotentRequest` com o escopo da rota e o `request_fingerprint`, chama `RunIdempotently` e devolve os bytes guardados como `Response`), `stored_json` (resposta de sucesso serializada como o FastAPI faria) e `IDEMPOTENCY_KEY_OPENAPI` (o cabeçalho no OpenAPI). `application/idempotency.py`: `is_valid_idempotency_key`, `request_fingerprint`, `IdempotentRequest` e o caso de uso `RunIdempotently`.
   - `application/contracts.py`: casos de uso `RegisterContract` (grava o `Contract` já validado pelo domínio, numa transação) e `ListContracts` (todos, em ordem de inserção, RN-16). Não há regra de identidade de contrato: duplicados e sobrepostos são gravados, e a RN-06 escolhe o vigente na conciliação.

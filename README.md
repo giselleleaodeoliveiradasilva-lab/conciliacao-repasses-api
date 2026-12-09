@@ -447,6 +447,48 @@ A ordem das verificações é `415` → `413` → `422` da query → `422` do `r
 autenticação no MVP:** o autor é o informado no corpo, e a identidade fica sob responsabilidade de
 quem chama a API.
 
+#### Exportação CSV (RN-43)
+
+Duas rotas devolvem as mesmas linhas das listagens JSON, com as mesmas colunas, na mesma ordem
+([ADR-0020](docs/adr/0020-exportacao-csv-segura.md)):
+
+| Rota | Linhas | Arquivo |
+|---|---|---|
+| `GET /exports/reconciliation-results.csv` | as de `GET /reconciliation-results`: o resultado vigente de cada chave, em ordem de chave | `reconciliation-results.csv` |
+| `GET /exports/audit-events.csv` | as de `GET /audit-events`: todos os eventos, em ordem de inserção (ordem da cadeia) | `audit-events.csv` |
+
+```bash
+curl -OJ "http://127.0.0.1:8000/exports/reconciliation-results.csv"
+curl -i "http://127.0.0.1:8000/exports/audit-events.csv"
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: text/csv; charset=utf-8
+content-disposition: attachment; filename="audit-events.csv"
+
+"event_id","event_type","entity_type","entity_id","previous_state","new_state","reason","author","occurred_at","correlation_id","previous_hash","hash"
+"3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","AJUSTE","RESULTADO_CONCILIACAO","7e6d5c4b-3a29-4180-9f7e-6d5c4b3a2918","DIVERGENTE","CONCILIADO","'=HYPERLINK(""http://evil.example"",""clique"")","'@SUM(1+1)","2026-12-01T09:30:00.000000Z","9b2f6c1e-4d3a-4f8b-9c7d-1e2f3a4b5c6d","<hash anterior>","<hash>"
+```
+
+- UTF-8 **com BOM**, toda célula entre aspas (aspas internas duplicadas, RFC 4180) e cada linha
+  terminada por CRLF; a primeira linha é o cabeçalho (export vazio = só o cabeçalho).
+- **Proteção contra CSV injection (RN-43):** uma célula de texto que comece com `=`, `+`, `-`, `@`,
+  tabulação ou retorno de carro recebe `'` na frente, como o motivo e o autor do exemplo. Para
+  recuperar o texto original, tire o `'` quando o caractere seguinte for um desses. Valores
+  monetários (`Money`) nunca são prefixados (`-10.00` sai `-10.00`); as duas listagens de hoje não
+  têm colunas monetárias.
+- **Limite da ida e volta:** um texto já gravado com `'` na frente de um desses caracteres (por
+  exemplo, o motivo `'=x`) sai como `'=x`, sem tratamento especial, e fica indistinguível de um
+  `=x` protegido: ao tirar o `'`, os dois viram `=x`. Ver as Consequências do
+  [ADR-0020](docs/adr/0020-exportacao-csv-segura.md#consequências).
+- Valor ausente (`null` no JSON) → célula vazia; `discrepancies` → os valores unidos por `|`
+  (ex.: `VALOR|PRAZO`).
+- Sem filtros nem paginação, como as listagens: parâmetro de query → `422`. Uma linha gravada
+  ilegível responde o mesmo `500` das listagens
+  ([ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md)), sem CSV
+  parcial.
+
 ## Roadmap
 
 - [x] 1. Regras de negócio, arquitetura, ADRs, skills e agentes
@@ -456,4 +498,4 @@ quem chama a API.
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
 - [x] 7. Auditoria com hash encadeado e estorno/ajuste (7a — resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c1 — casos de uso de ajuste, resolução e estorno manuais; 7c2 — entregue: rotas HTTP das ações manuais, com `Idempotency-Key`, e consulta de um resultado por id)
-- [ ] 8. Docker, CI e exemplos de uso
+- [ ] 8. Docker, CI e exemplos de uso (8a — entregue: datas fora da faixa isoladas por chave no motor, tetos de datas e prazos na borda e registros gravados ilegíveis, [ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md); 8b — entregue: exportação CSV segura dos resultados vigentes e da trilha de auditoria, `GET /exports/reconciliation-results.csv` e `GET /exports/audit-events.csv`, [ADR-0020](docs/adr/0020-exportacao-csv-segura.md))

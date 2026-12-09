@@ -260,7 +260,9 @@ Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) 
 - É proibido `except Exception` genérico que engula o erro; capturas amplas só são permitidas na borda da API para logar e responder `500`.
 
 ### RN-43 — Exportação segura de CSV
-- Células exportadas que comecem com `=`, `+`, `-`, `@`, tabulação ou retorno de carro são prefixadas com `'` (proteção contra CSV injection).
+- Células **de texto** exportadas que comecem com `=`, `+`, `-`, `@`, tabulação ou retorno de carro são prefixadas com `'` (proteção contra CSV injection).
+- Valores numéricos de `Money`/`Decimal` são exportados **sem prefixo**, com 2 casas: `-10.00` sai como `-10.00`.
+- Toda célula vai entre aspas (QUOTE_ALL, aspas internas duplicadas, RFC 4180) e cada registro termina com CRLF. Ver [ADR-0020](adr/0020-exportacao-csv-segura.md).
 
 ---
 
