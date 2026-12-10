@@ -88,6 +88,59 @@ A imagem (`Dockerfile`, multi-stage com `uv`, `python:3.13-slim`, usuário não-
 dependências de desenvolvimento) não é publicada em registro nenhum. Decisões no
 [ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md).
 
+### Interface web
+
+Com a pilha no ar (`docker compose up --build`), abra **http://127.0.0.1:8000/** no navegador:
+a raiz redireciona (`307`) para a tela em `/ui`. É uma página em HTML, CSS e JavaScript puros,
+servida pela própria API (sem Node, framework ou CDN), que usa só os endpoints descritos abaixo.
+O Swagger UI continua em `/docs`. Decisões no
+[ADR-0023](docs/adr/0023-interface-web-estatica-servida-pela-api.md).
+
+<!-- Espaço para os prints da interface (inserir depois), por exemplo:
+![Resultados vigentes](docs/img/interface-resultados.png)
+-->
+
+| Seção | O que faz |
+|---|---|
+| Estado da API | `GET /health/ready`: "API pronta" ou indisponível; botão "Verificar" |
+| 1. Contratos | Cadastro com todos os campos de `POST /contracts` (valores e taxa como texto) e listagem |
+| 2. Lotes CSV | Envio de lançamentos ou liquidações por arquivo, com a origem; mostra `201`, a reimportação `200` (nada gravado) e os erros do arquivo com linha, campo e mensagem |
+| 3. Conciliação | Executa a conciliação numa data de referência e mostra o desfecho por chave |
+| 4. Resultados vigentes | Status em destaque (cor, símbolo e texto) e divergências (`VALOR`, `PRAZO` etc.); "Selecionar" leva o resultado às ações manuais |
+| 5. Ações manuais | Ajuste, resolução de `DUPLICADO` e estorno, com autor e motivo; mostra o resultado novo e o evento gerado |
+| 6. Trilha de auditoria | Eventos em ordem de inserção e "Verificar cadeia" (íntegra, ou posição e motivo do problema) |
+| 7. Exportações CSV | Download dos resultados vigentes e da trilha de auditoria |
+
+Erros aparecem em formato legível (status, `title` e `detail` do RFC 9457), sem stack. A tela não
+vem com dados: use os arquivos de `examples/`. Todo POST que aceita `Idempotency-Key` recebe uma
+chave gerada no navegador (`crypto.randomUUID()`); se a requisição falhar por erro de rede ou
+com `502`, `503` ou `504`, reenviar o mesmo formulário sem alterá-lo usa a mesma chave, e qualquer
+alteração (ou qualquer outra resposta) gera chave nova.
+Textos vindos da API (origem, transação, motivo, autor) são sempre exibidos como texto literal.
+
+**Roteiro sugerido** (banco vazio, por exemplo depois de `docker compose down -v`):
+
+1. **Contratos:** cadastre os dois contratos copiando os valores de
+   `examples/contrato-adquirente-alfa.json` (origem `adquirente-alfa`, moeda `BRL`, taxa
+   `0.0199`, tarifa `0.50`, tolerância `0.00`, prazo `2`, tolerância de dias `1`, início
+   2026-01-01, fim vazio) e de `examples/contrato-gateway-beta.json` (`gateway-beta`, `BRL`,
+   `0.025`, `0.00`, `0.01`, `1`, `0`, 2026-01-01, fim vazio).
+2. **Lotes:** envie os quatro CSVs com a origem e o tipo certos:
+   `adquirente-alfa-lancamentos.csv` e `gateway-beta-lancamentos.csv` como lançamentos internos,
+   `adquirente-alfa-liquidacoes.csv` e `gateway-beta-liquidacoes.csv` como liquidações.
+   Reenvie um deles para ver a reimportação idempotente (`200`, nada gravado).
+3. **Conciliação:** execute com a data de referência **2026-03-20**. Os resultados esperados
+   estão na docstring de `examples/demo.py`: `CONCILIADO`, `DIVERGENTE` com `VALOR`, com `PRAZO`
+   e com os dois, `DUPLICADO` e `PENDENTE`.
+4. **Ações manuais:** selecione `ALFA-002` (`DIVERGENTE`) e registre um ajuste; selecione
+   `ALFA-004` (`DUPLICADO`) e resolva; selecione `ALFA-001` (`CONCILIADO`) e estorne. Tente um
+   ajuste sobre um `PENDENTE` para ver o `409` da RN-30.
+5. **Auditoria:** confira os eventos `AJUSTE`, `RESOLUCAO` e `ESTORNO` e clique em
+   "Verificar cadeia".
+6. **Exportações:** baixe os dois CSVs.
+
+Para recomeçar do zero: `docker compose down -v` e `docker compose up --build`.
+
 ### Demonstração ponta a ponta (`examples/demo.py`)
 
 Com a pilha no ar e o banco **vazio** (por exemplo, logo depois de `docker compose down -v` e
@@ -685,4 +738,4 @@ Registradas nos ADRs (decisões ou riscos aceitos do MVP, não defeitos):
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
 - [x] 7. Auditoria com hash encadeado e estorno/ajuste (7a — resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c1 — casos de uso de ajuste, resolução e estorno manuais; 7c2 — entregue: rotas HTTP das ações manuais, com `Idempotency-Key`, e consulta de um resultado por id)
-- [x] 8. Docker, CI e exemplos de uso (8a — entregue: datas fora da faixa isoladas por chave no motor, tetos de datas e prazos na borda e registros gravados ilegíveis, [ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md); 8b — entregue: exportação CSV segura dos resultados vigentes e da trilha de auditoria, `GET /exports/reconciliation-results.csv` e `GET /exports/audit-events.csv`, [ADR-0020](docs/adr/0020-exportacao-csv-segura.md); 8c — entregue: configuração por `Settings` com `DATABASE_URL` e `CONCILIACAO_MAX_UPLOAD_BYTES`, health checks `GET /health/live` e `GET /health/ready`, `Dockerfile` e `docker-compose.yml` com PostgreSQL 17.6 e migração, [ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md); 8d — entregue: CI no GitHub Actions com actions fixadas por SHA, Dependabot, `examples/demo.py` como smoke test, matriz de rastreabilidade gerada por script e versão 1.0.0, [ADR-0022](docs/adr/0022-ci-dependabot-demo-e-rastreabilidade.md))
+- [x] 8. Docker, CI e exemplos de uso (8a — entregue: datas fora da faixa isoladas por chave no motor, tetos de datas e prazos na borda e registros gravados ilegíveis, [ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md); 8b — entregue: exportação CSV segura dos resultados vigentes e da trilha de auditoria, `GET /exports/reconciliation-results.csv` e `GET /exports/audit-events.csv`, [ADR-0020](docs/adr/0020-exportacao-csv-segura.md); 8c — entregue: configuração por `Settings` com `DATABASE_URL` e `CONCILIACAO_MAX_UPLOAD_BYTES`, health checks `GET /health/live` e `GET /health/ready`, `Dockerfile` e `docker-compose.yml` com PostgreSQL 17.6 e migração, [ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md); 8d — entregue: CI no GitHub Actions com actions fixadas por SHA, Dependabot, `examples/demo.py` como smoke test, matriz de rastreabilidade gerada por script e versão 1.0.0, [ADR-0022](docs/adr/0022-ci-dependabot-demo-e-rastreabilidade.md); 8e — entregue: interface web em HTML, CSS e JavaScript puros servida pela API em `/ui`, com `/` redirecionando para ela, [ADR-0023](docs/adr/0023-interface-web-estatica-servida-pela-api.md))

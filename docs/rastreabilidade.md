@@ -32,17 +32,17 @@ Critérios (ver [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md)):
 | RN-17 | Prazos em dias corridos, com calendário abstraído | 46 | 0001, 0007, 0008, 0015, 0016, 0019 | 10 |
 | RN-20 | Lote idempotente | 129 | 0005, 0009, 0010, 0011, 0012, 0013, 0022 | 16 |
 | RN-21 | Unicidade de registros | 51 | 0003, 0005, 0008, 0009, 0010, 0011, 0012, 0013, 0014 | 15 |
-| RN-22 | `Idempotency-Key` na API | 104 | 0005, 0013, 0016, 0017, 0018, 0019, 0022 | 17 |
+| RN-22 | `Idempotency-Key` na API | 105 | 0005, 0013, 0016, 0017, 0018, 0019, 0022, 0023 | 17 |
 | RN-23 | Reprocessamento da conciliação | 32 | 0005, 0015, 0016, 0017, 0018, 0019 | 7 |
-| RN-30 | Imutabilidade de resultados finalizados | 127 | 0004, 0005, 0014, 0015, 0016, 0017, 0018, 0020, 0022 | 19 |
-| RN-31 | Evento de auditoria para toda transição | 56 | 0004, 0012, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0022 | 18 |
+| RN-30 | Imutabilidade de resultados finalizados | 127 | 0004, 0005, 0014, 0015, 0016, 0017, 0018, 0020, 0022, 0023 | 19 |
+| RN-31 | Evento de auditoria para toda transição | 56 | 0004, 0012, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0022, 0023 | 18 |
 | RN-32 | Trilha append-only | 17 | 0003, 0004, 0014, 0015, 0016, 0017 | 11 |
-| RN-33 | Hash encadeado (evidência de adulteração) | 71 | 0004, 0010, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0022 | 17 |
+| RN-33 | Hash encadeado (evidência de adulteração) | 71 | 0004, 0010, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0022, 0023 | 17 |
 | RN-34 | Sem exclusão física | 10 | 0003, 0004, 0008, 0009, 0010, 0011, 0014, 0015, 0016, 0019 | 10 |
 | RN-40 | Datas e horas | 30 | 0013, 0014, 0015, 0016, 0019, 0020 | 20 |
-| RN-41 | Validação de entrada | 284 | 0003, 0008, 0009, 0011, 0012, 0013, 0014, 0016, 0017, 0018, 0019, 0020, 0021, 0022 | 26 |
-| RN-42 | Erros tipados | 58 | 0009, 0012, 0013, 0015, 0016, 0017, 0018, 0019, 0020, 0021 | 13 |
-| RN-43 | Exportação segura de CSV | 31 | 0020, 0022 | 2 |
+| RN-41 | Validação de entrada | 286 | 0003, 0008, 0009, 0011, 0012, 0013, 0014, 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023 | 27 |
+| RN-42 | Erros tipados | 59 | 0009, 0012, 0013, 0015, 0016, 0017, 0018, 0019, 0020, 0021, 0023 | 13 |
+| RN-43 | Exportação segura de CSV | 31 | 0020, 0022, 0023 | 2 |
 
 ## Regras sem teste
 
@@ -947,7 +947,7 @@ Nenhum.
 
 ## RN-22 — `Idempotency-Key` na API
 
-**ADRs:** [ADR-0005](adr/0005-idempotencia-por-hash-de-lote.md), [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md)
+**ADRs:** [ADR-0005](adr/0005-idempotencia-por-hash-de-lote.md), [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md), [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md)
 
 **Arquivos de código:**
 
@@ -969,7 +969,7 @@ Nenhum.
 - `src/conciliacao/infrastructure/db/repositories.py`
 - `src/conciliacao/infrastructure/db/unit_of_work.py`
 
-**Testes (104):**
+**Testes (105):**
 
 - `tests/contracts/unit_of_work_contract.py::IdempotencyContract::test_rn21_rn22_conflict_in_a_savepoint_keeps_the_key_claimed_before_it`
 - `tests/contracts/unit_of_work_contract.py::IdempotencyContract::test_rn22_claim_inside_a_failed_savepoint_is_undone`
@@ -1049,6 +1049,7 @@ Nenhum.
 - `tests/unit/api/test_manual_action_routes.py::test_rn22_the_key_is_never_logged`
 - `tests/unit/api/test_reconciliation_routes.py::test_rn22_repeated_idempotency_key_header_is_ignored_on_reconciliations`
 - `tests/unit/api/test_reconciliation_routes.py::test_rn22_rn23_idempotency_key_is_ignored_on_reconciliations`
+- `tests/unit/api/test_ui_static_files.py::test_rn22_script_sends_a_browser_generated_idempotency_key`
 - `tests/unit/application/test_idempotency.py::test_rn21_rn22_conflicting_record_undoes_the_effect_and_stores_its_409`
 - `tests/unit/application/test_idempotency.py::test_rn21_rn22_stored_409_is_replayed_without_running_the_effect_again`
 - `tests/unit/application/test_idempotency.py::test_rn22_fingerprint_accepts_a_bytearray_body_as_bytes`
@@ -1127,7 +1128,7 @@ Nenhum.
 
 ## RN-30 — Imutabilidade de resultados finalizados
 
-**ADRs:** [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md), [ADR-0005](adr/0005-idempotencia-por-hash-de-lote.md), [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md)
+**ADRs:** [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md), [ADR-0005](adr/0005-idempotencia-por-hash-de-lote.md), [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md), [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md)
 
 **Arquivos de código:**
 
@@ -1283,7 +1284,7 @@ Nenhum.
 
 ## RN-31 — Evento de auditoria para toda transição
 
-**ADRs:** [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md), [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md), [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md)
+**ADRs:** [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md), [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md), [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md), [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md)
 
 **Arquivos de código:**
 
@@ -1405,7 +1406,7 @@ Nenhum.
 
 ## RN-33 — Hash encadeado (evidência de adulteração)
 
-**ADRs:** [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md), [ADR-0010](adr/0010-serializacao-canonica-do-hash-de-lote.md), [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md)
+**ADRs:** [ADR-0004](adr/0004-auditoria-append-only-com-hash-encadeado.md), [ADR-0010](adr/0010-serializacao-canonica-do-hash-de-lote.md), [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md), [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md)
 
 **Arquivos de código:**
 
@@ -1593,7 +1594,7 @@ Nenhum.
 
 ## RN-41 — Validação de entrada
 
-**ADRs:** [ADR-0003](adr/0003-postgresql-e-alembic.md), [ADR-0008](adr/0008-decisoes-de-persistencia-do-esquema-financeiro.md), [ADR-0009](adr/0009-repositorios-idempotentes-e-unit-of-work.md), [ADR-0011](adr/0011-tokenizador-rfc-4180-proprio-para-lotes-csv.md), [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md), [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md), [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0021](adr/0021-configuracao-health-checks-e-docker.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md)
+**ADRs:** [ADR-0003](adr/0003-postgresql-e-alembic.md), [ADR-0008](adr/0008-decisoes-de-persistencia-do-esquema-financeiro.md), [ADR-0009](adr/0009-repositorios-idempotentes-e-unit-of-work.md), [ADR-0011](adr/0011-tokenizador-rfc-4180-proprio-para-lotes-csv.md), [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md), [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md), [ADR-0014](adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0021](adr/0021-configuracao-health-checks-e-docker.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md), [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md)
 
 **Arquivos de código:**
 
@@ -1612,6 +1613,7 @@ Nenhum.
 - `src/conciliacao/api/routes/health.py`
 - `src/conciliacao/api/routes/manual_actions.py`
 - `src/conciliacao/api/routes/reconciliations.py`
+- `src/conciliacao/api/routes/ui.py`
 - `src/conciliacao/api/schemas.py`
 - `src/conciliacao/api/settings.py`
 - `src/conciliacao/domain/_validation.py`
@@ -1624,7 +1626,7 @@ Nenhum.
 - `src/conciliacao/infrastructure/db/mappers.py`
 - `src/conciliacao/infrastructure/db/models.py`
 
-**Testes (284):**
+**Testes (286):**
 
 - `tests/e2e/test_batches_api.py::test_rn41_file_above_the_limit_answers_413_and_writes_nothing`
 - `tests/e2e/test_batches_api.py::test_rn41_invalid_file_answers_422_with_errors_and_writes_nothing`
@@ -1774,6 +1776,8 @@ Nenhum.
 - `tests/unit/api/test_settings.py::test_rn41_invalid_max_upload_bytes_message_does_not_echo_the_value`
 - `tests/unit/api/test_settings.py::test_rn41_max_upload_bytes_defaults_to_10_mib`
 - `tests/unit/api/test_settings.py::test_rn41_max_upload_bytes_is_read_from_the_environment`
+- `tests/unit/api/test_ui_routes.py::test_rn41_query_parameters_are_refused_with_422_as_in_the_other_routes`
+- `tests/unit/api/test_ui_routes.py::test_rn41_query_refused_under_the_interface_still_carries_the_security_headers`
 - `tests/unit/api/test_upload_limit.py::test_rn41_a_limit_above_10_mib_also_reaches_the_csv_reader`
 - `tests/unit/api/test_upload_limit.py::test_rn41_body_above_a_configured_limit_answers_413`
 - `tests/unit/api/test_upload_limit.py::test_rn41_body_of_exactly_a_configured_limit_is_accepted`
@@ -1913,7 +1917,7 @@ Nenhum.
 
 ## RN-42 — Erros tipados
 
-**ADRs:** [ADR-0009](adr/0009-repositorios-idempotentes-e-unit-of-work.md), [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md), [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md), [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0021](adr/0021-configuracao-health-checks-e-docker.md)
+**ADRs:** [ADR-0009](adr/0009-repositorios-idempotentes-e-unit-of-work.md), [ADR-0012](adr/0012-borda-http-corpo-em-streaming-problem-details-e-correlation-id.md), [ADR-0013](adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md), [ADR-0015](adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0016](adr/0016-borda-http-da-conciliacao-e-da-auditoria.md), [ADR-0017](adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md), [ADR-0018](adr/0018-rotas-http-das-acoes-manuais.md), [ADR-0019](adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md), [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0021](adr/0021-configuracao-health-checks-e-docker.md), [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md)
 
 **Arquivos de código:**
 
@@ -1931,7 +1935,7 @@ Nenhum.
 - `src/conciliacao/domain/settlement_calendar.py`
 - `src/conciliacao/infrastructure/csv/batch_reader.py`
 
-**Testes (58):**
+**Testes (59):**
 
 - `tests/e2e/test_exports_api.py::test_rn42_export_with_an_unreadable_row_answers_the_own_500`
 - `tests/e2e/test_health_api.py::test_rn42_ready_answers_503_when_the_database_refuses_the_connection`
@@ -1973,6 +1977,7 @@ Nenhum.
 - `tests/unit/api/test_manual_action_routes.py::test_rn30_rn42_result_that_is_no_longer_current_answers_409_with_the_neutral_text`
 - `tests/unit/api/test_manual_action_routes.py::test_rn30_rn42_unknown_result_answers_404_without_echoing_the_id`
 - `tests/unit/api/test_reconciliation_routes.py::test_rn30_rn42_stale_result_answers_409_with_a_fixed_text_and_stores_nothing`
+- `tests/unit/api/test_ui_routes.py::test_rn42_unknown_names_and_path_traversal_are_404_problem_details`
 - `tests/unit/api/test_unreadable_stored_records.py::test_rn42_error_message_names_only_the_kind_and_the_id`
 - `tests/unit/api/test_unreadable_stored_records.py::test_rn42_unreadable_stored_row_answers_500_with_a_fixed_text_of_its_own`
 - `tests/unit/domain/test_audit.py::test_rn42_invalid_audit_event_error_is_a_domain_error`
@@ -1994,7 +1999,7 @@ Nenhum.
 
 ## RN-43 — Exportação segura de CSV
 
-**ADRs:** [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md)
+**ADRs:** [ADR-0020](adr/0020-exportacao-csv-segura.md), [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md), [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md)
 
 **Arquivos de código:**
 

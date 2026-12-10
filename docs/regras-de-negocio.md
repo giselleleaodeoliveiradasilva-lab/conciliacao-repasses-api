@@ -268,4 +268,4 @@ Nenhum registro financeiro (lote, liquidação, lançamento, resultado, evento) 
 
 ## Fora do escopo do MVP
 
-Correspondência aproximada (fuzzy), conversão de moedas, chargebacks e valores negativos, calendário de dias úteis (apenas a abstração existe — RN-17), frontend e autenticação complexa.
+Correspondência aproximada (fuzzy), conversão de moedas, chargebacks e valores negativos, calendário de dias úteis (apenas a abstração existe — RN-17), frontend com regra ou estado próprios (a tela estática de demonstração em `/ui`, cliente das rotas existentes e sem regra de negócio, é permitida; [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md)) e autenticação complexa.

@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Conciliação e Auditoria de Repasses</title>
+  <link rel="stylesheet" href="ui/styles.css">
+  <script src="ui/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar__inner">
+      <div>
+        <h1 class="topbar__title">Conciliação e Auditoria de Repasses</h1>
+        <p class="topbar__subtitle">Interface de demonstração da API: contratos, lotes, conciliação, ações manuais e trilha de auditoria.</p>
+      </div>
+      <div class="topbar__status">
+        <span id="health-badge" class="health health--unknown" role="status">Verificando a API…</span>
+        <button type="button" id="health-check" class="button button--ghost">Verificar</button>
+      </div>
+    </div>
+    <nav class="tabs" aria-label="Seções">
+      <a href="#contratos">Contratos</a>
+      <a href="#lotes">Lotes</a>
+      <a href="#conciliacao">Conciliação</a>
+      <a href="#resultados">Resultados</a>
+      <a href="#acoes">Ações manuais</a>
+      <a href="#auditoria">Auditoria</a>
+      <a href="#exportacoes">Exportações</a>
+    </nav>
+  </header>
+
+  <main class="page">
+    <aside class="note">
+      <strong>Sem dados pré-carregados.</strong>
+      Use os arquivos da pasta <code>examples/</code> do repositório: os contratos
+      <code>contrato-adquirente-alfa.json</code> e <code>contrato-gateway-beta.json</code>
+      (copie os valores para o formulário) e os lotes CSV de lançamentos e liquidações das
+      origens <code>adquirente-alfa</code> e <code>gateway-beta</code>. Com esses arquivos,
+      concilie com a data de referência 2026-03-20. O roteiro completo está no README.
+    </aside>
+
+    <!-- 1. Contratos -->
+    <section id="contratos" class="card" aria-labelledby="contratos-title">
+      <div class="card__header">
+        <h2 id="contratos-title">1. Contratos</h2>
+        <p class="card__hint">Condições comerciais de cada origem (RN-04 a RN-06). Valores e taxa são texto, como a API exige.</p>
+      </div>
+      <form id="contract-form" class="form" novalidate>
+        <div class="fields">
+          <label class="field">Origem
+            <input name="source" type="text" autocomplete="off" placeholder="adquirente-alfa">
+          </label>
+          <label class="field">Moeda
+            <input name="currency" type="text" autocomplete="off" placeholder="BRL" maxlength="3">
+          </label>
+          <label class="field">Taxa percentual (fração)
+            <input name="fee_rate" type="text" inputmode="decimal" autocomplete="off" placeholder="0.0199">
+          </label>
+          <label class="field">Tarifa fixa
+            <input name="fixed_fee" type="text" inputmode="decimal" autocomplete="off" placeholder="0.50">
+          </label>
+          <label class="field">Tolerância de valor <span class="optional">(opcional; vazia = 0.00)</span>
+            <input name="amount_tolerance" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00">
+          </label>
+          <label class="field">Prazo de liquidação (D+N, dias)
+            <input name="settlement_days" type="text" inputmode="numeric" autocomplete="off" placeholder="2">
+          </label>
+          <label class="field">Tolerância de dias
+            <input name="date_tolerance_days" type="text" inputmode="numeric" autocomplete="off" placeholder="1">
+          </label>
+          <label class="field">Início da vigência
+            <input name="valid_from" type="date">
+          </label>
+          <label class="field">Fim da vigência <span class="optional">(opcional; vazio = indeterminada)</span>
+            <input name="valid_until" type="date">
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="button">Cadastrar contrato</button>
+          <button type="button" id="contracts-refresh" class="button button--ghost">Atualizar lista</button>
+        </div>
+        <div id="contract-output" class="output" aria-live="polite"></div>
+      </form>
+      <div id="contracts-table" class="table-wrap"></div>
+    </section>
+
+    <!-- 2. Lotes -->
+    <section id="lotes" class="card" aria-labelledby="lotes-title">
+      <div class="card__header">
+        <h2 id="lotes-title">2. Lotes CSV</h2>
+        <p class="card__hint">Importação idempotente (RN-20, RN-21): reenviar o mesmo arquivo da mesma origem não grava nada de novo.</p>
+      </div>
+      <form id="batch-form" class="form" novalidate>
+        <div class="fields">
+          <label class="field">Tipo de lote
+            <select name="batch_type">
+              <option value="ledger_entries">Lançamentos internos (ledger_entries)</option>
+              <option value="settlements">Liquidações (settlements)</option>
+            </select>
+          </label>
+          <label class="field">Origem
+            <input name="source" type="text" autocomplete="off" placeholder="adquirente-alfa">
+          </label>
+          <label class="field field--wide">Arquivo CSV
+            <input name="file" type="file" accept=".csv,text/csv">
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="button">Enviar lote</button>
+        </div>
+        <div id="batch-output" class="output" aria-live="polite"></div>
+      </form>
+    </section>
+
+    <!-- 3. Conciliação -->
+    <section id="conciliacao" class="card" aria-labelledby="conciliacao-title">
+      <div class="card__header">
+        <h2 id="conciliacao-title">3. Conciliação</h2>
+        <p class="card__hint">Executa o motor para uma data de referência. Reexecutar sem dados novos não altera resultados finalizados (RN-23).</p>
+      </div>
+      <form id="run-form" class="form form--inline" novalidate>
+        <label class="field">Data de referência
+          <input name="reference_date" type="date">
+        </label>
+        <div class="actions">
+          <button type="submit" class="button">Executar conciliação</button>
+        </div>
+      </form>
+      <div id="run-output" class="output" aria-live="polite"></div>
+    </section>
+
+    <!-- 4. Resultados -->
+    <section id="resultados" class="card" aria-labelledby="resultados-title">
+      <div class="card__header">
+        <h2 id="resultados-title">4. Resultados vigentes</h2>
+        <p class="card__hint">O resultado vigente de cada chave (origem, transação). Selecione um resultado para uma ação manual.</p>
+      </div>
+      <div class="legend" aria-label="Legenda dos status">
+        <span class="badge badge--conciliado">CONCILIADO</span>
+        <span class="badge badge--divergente">DIVERGENTE</span>
+        <span class="badge badge--pendente">PENDENTE</span>
+        <span class="badge badge--duplicado">DUPLICADO</span>
+      </div>
+      <div class="actions">
+        <button type="button" id="results-refresh" class="button button--ghost">Atualizar resultados</button>
+      </div>
+      <div id="results-output" class="output" aria-live="polite"></div>
+      <div id="results-table" class="table-wrap"></div>
+    </section>
+
+    <!-- 5. Ações manuais -->
+    <section id="acoes" class="card" aria-labelledby="acoes-title">
+      <div class="card__header">
+        <h2 id="acoes-title">5. Ações manuais</h2>
+        <p class="card__hint">Correção só por evento registrado, com autor e motivo (RN-30, RN-31). O resultado original fica preservado.</p>
+      </div>
+      <form id="action-form" class="form" novalidate>
+        <div class="fields">
+          <label class="field field--wide">Resultado (result_id)
+            <input name="result_id" type="text" class="mono" autocomplete="off" spellcheck="false" placeholder="selecione na tabela de resultados">
+          </label>
+          <p id="action-selected" class="field--wide selected" aria-live="polite"></p>
+          <label class="field">Ação
+            <select name="action">
+              <option value="adjustments">Ajuste: DIVERGENTE → CONCILIADO</option>
+              <option value="resolutions">Resolução: DUPLICADO → CONCILIADO ou DIVERGENTE</option>
+              <option value="reversals">Estorno: CONCILIADO → novo ciclo em PENDENTE</option>
+            </select>
+          </label>
+          <label class="field">Autor
+            <input name="author" type="text" autocomplete="off" placeholder="analista">
+          </label>
+          <fieldset id="resolution-fields" class="field--wide subfields" hidden>
+            <legend>Resolução da duplicidade</legend>
+            <label class="field">Novo status
+              <select name="new_status">
+                <option value="CONCILIADO">CONCILIADO</option>
+                <option value="DIVERGENTE">DIVERGENTE</option>
+              </select>
+            </label>
+            <div class="checks" role="group" aria-label="Divergências (para DIVERGENTE)">
+              <span class="checks__title">Divergências (para DIVERGENTE)</span>
+              <label><input type="checkbox" name="discrepancies" value="VALOR"> VALOR</label>
+              <label><input type="checkbox" name="discrepancies" value="PRAZO"> PRAZO</label>
+              <label><input type="checkbox" name="discrepancies" value="MOEDA"> MOEDA</label>
+              <label><input type="checkbox" name="discrepancies" value="ORFAO_INTERNO"> ORFAO_INTERNO</label>
+              <label><input type="checkbox" name="discrepancies" value="ORFAO_EXTERNO"> ORFAO_EXTERNO</label>
+            </div>
+          </fieldset>
+          <label class="field field--wide">Motivo
+            <textarea name="reason" rows="3" placeholder="por que a correção é feita"></textarea>
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="button">Registrar ação</button>
+        </div>
+        <div id="action-output" class="output" aria-live="polite"></div>
+      </form>
+    </section>
+
+    <!-- 6. Auditoria -->
+    <section id="auditoria" class="card" aria-labelledby="auditoria-title">
+      <div class="card__header">
+        <h2 id="auditoria-title">6. Trilha de auditoria</h2>
+        <p class="card__hint">Eventos append-only encadeados por hash SHA-256 (RN-31 a RN-33), em ordem de inserção.</p>
+      </div>
+      <div class="actions">
+        <button type="button" id="audit-verify" class="button">Verificar cadeia</button>
+        <button type="button" id="audit-refresh" class="button button--ghost">Atualizar trilha</button>
+      </div>
+      <div id="audit-output" class="output" aria-live="polite"></div>
+      <div id="audit-table" class="table-wrap"></div>
+    </section>
+
+    <!-- 7. Exportações -->
+    <section id="exportacoes" class="card" aria-labelledby="exportacoes-title">
+      <div class="card__header">
+        <h2 id="exportacoes-title">7. Exportações CSV</h2>
+        <p class="card__hint">UTF-8 com BOM, com proteção contra fórmulas em planilhas (RN-43).</p>
+      </div>
+      <div class="actions">
+        <button type="button" id="export-results" class="button button--ghost">Baixar resultados vigentes</button>
+        <button type="button" id="export-events" class="button button--ghost">Baixar trilha de auditoria</button>
+      </div>
+      <div id="export-output" class="output" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    API sem autenticação (MVP): use só localmente. Documentação interativa da API em <a href="docs">/docs</a>.
+  </footer>
+</body>
+</html>

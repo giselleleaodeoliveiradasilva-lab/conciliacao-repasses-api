@@ -6,8 +6,11 @@ non-root user without dev dependencies, and the example environment holds no rea
 The stack itself is validated by ``docker compose up --build`` (see the README).
 """
 
+import fnmatch
 import re
 from pathlib import Path
+
+import pytest
 
 from tests.integration.docker_support import POSTGRES_IMAGE
 
@@ -55,3 +58,33 @@ def test_env_example_has_only_fictitious_values() -> None:
 def test_dockerignore_excludes_local_and_secret_files() -> None:
     # Assert
     assert {".git", ".venv", ".env", ".env.*", "tests", "**/__pycache__"} <= set(DOCKERIGNORE)
+
+
+def _ignored(path: str) -> bool:
+    """Whether a ``.dockerignore`` pattern would leave `path` out of the build context.
+
+    Conservative: a pattern is tried against every run of consecutive path segments (a match
+    on a directory excludes what is inside it), with the ``**/`` prefix dropped.
+    """
+    parts = path.split("/")
+    runs = ["/".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)]
+    patterns = [line.strip().removeprefix("**/") for line in DOCKERIGNORE]
+    return any(
+        fnmatch.fnmatchcase(run, pattern)
+        for pattern in patterns
+        if pattern and not pattern.startswith("#")
+        for run in runs
+    )
+
+
+@pytest.mark.parametrize("name", ["index.html", "app.js", "styles.css"])
+def test_dockerignore_keeps_the_web_interface_files_in_the_build_context(name: str) -> None:
+    # Assert: the image installs the wheel built from src/, static files included (ADR-0023)
+    assert not _ignored(f"src/conciliacao/api/static/{name}")
+    assert "COPY src ./src" in DOCKERFILE
+
+
+def test_dockerignore_check_detects_an_excluded_file() -> None:
+    # Assert: the helper above does see the exclusions that exist
+    assert _ignored("tests/unit/test_docker_files.py")
+    assert _ignored("src/conciliacao/__pycache__/x.pyc")

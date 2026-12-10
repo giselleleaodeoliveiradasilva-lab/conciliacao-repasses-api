@@ -105,6 +105,16 @@ jobs:
       - name: Demo ponta a ponta contra a API
         run: uv run --no-project examples/demo.py --base-url http://127.0.0.1:8000
 
+      # Interface web (ADR-0023): / redireciona para /ui, que sai em HTML com a CSP restrita.
+      - name: Interface web (/ e /ui com CSP)
+        run: |
+          curl -fsS -o /dev/null -w '%{http_code} %{redirect_url}\n' http://127.0.0.1:8000/ | grep -x '307 http://127.0.0.1:8000/ui'
+          headers="$(curl -fsS -D - -o /dev/null http://127.0.0.1:8000/ui)"
+          echo "$headers"
+          echo "$headers" | grep -qi "^content-type: text/html; charset=utf-8"
+          echo "$headers" | grep -qi "^content-security-policy: default-src 'self';.*frame-ancestors 'none'"
+          echo "$headers" | grep -qi "^x-content-type-options: nosniff"
+
       - name: Logs da pilha (só em falha)
         if: failure()
         run: docker compose --env-file .env.example logs --no-color

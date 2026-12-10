@@ -3,7 +3,8 @@ that import the infrastructure.
 
 `create_app` wires the concrete implementations (SQLAlchemy unit of work, CSV parser and
 its size limit, system clock, UUID4 generator and database probe) into the app; routes depend
-only on `conciliacao.api.dependencies`.
+only on `conciliacao.api.dependencies`. It also mounts the web interface (``/`` and ``/ui``,
+`conciliacao.api.routes.ui`, ADR-0023), a static client of these same routes.
 """
 
 from functools import partial
@@ -22,6 +23,7 @@ from conciliacao.api.routes import (
     health,
     manual_actions,
     reconciliations,
+    ui,
 )
 from conciliacao.infrastructure.csv.batch_reader import (
     DEFAULT_MAX_BYTES,
@@ -68,6 +70,8 @@ def create_app(
         database_probe=SqlAlchemyDatabaseProbe(session_factory),
     )
     register_error_handlers(app)
+    # Inside the correlation middleware: the interface's errors also get the headers.
+    app.add_middleware(ui.UiSecurityHeadersMiddleware)
     app.add_middleware(CorrelationIdMiddleware)
     app.include_router(batches.router)
     app.include_router(contracts.router)
@@ -76,4 +80,5 @@ def create_app(
     app.include_router(audit.router)
     app.include_router(exports.router)
     app.include_router(health.router)
+    app.include_router(ui.router)
     return app

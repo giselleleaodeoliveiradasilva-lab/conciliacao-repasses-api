@@ -87,3 +87,12 @@ def test_dependabot_covers_actions_docker_and_python_with_groups() -> None:
     ecosystems = re.findall(r'package-ecosystem: "([\w-]+)"', DEPENDABOT)
     assert ecosystems == ["github-actions", "docker", "uv"]
     assert DEPENDABOT.count("groups:") == len(ecosystems)
+
+
+def test_smoke_job_checks_the_web_interface_after_the_stack_is_up() -> None:
+    # Arrange
+    smoke = _job("smoke")
+    # Assert: redirect and CSP of /ui, before the stack is torn down (ADR-0023)
+    assert "http://127.0.0.1:8000/ui" in smoke
+    assert "content-security-policy: default-src 'self'" in smoke
+    assert smoke.index("/ui") < smoke.index("down -v")

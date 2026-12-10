@@ -415,6 +415,31 @@ camadas: são clientes ou ferramentas na raiz do repositório, fora do wheel, da
   compose acima com `.env.example`, `examples/demo.py`, `down -v`), que substitui a validação
   manual da pilha. `.github/dependabot.yml` propõe as atualizações.
 
+## Interface web (incremento 8e)
+
+Decisões no [ADR-0023](adr/0023-interface-web-estatica-servida-pela-api.md). A tela é um
+**cliente** da API, como o `examples/demo.py`: não tem regra, estado nem rota de negócio
+própria, e não entra nas camadas abaixo de `api/`.
+
+```
+GET /                       → 307 Location: /ui              (fora do OpenAPI)
+GET/HEAD /ui                → static/index.html  text/html
+GET/HEAD /ui/app.js         → static/app.js      text/javascript
+GET/HEAD /ui/styles.css     → static/styles.css  text/css
+GET /ui/<qualquer outro>    → 404 Problem Details (tabela fixa de nomes; sem path traversal)
+  UiSecurityHeadersMiddleware  # só em /ui e abaixo (erros inclusive): CSP 'self',
+                               #   frame-ancestors 'none', nosniff, no-referrer
+navegador (app.js) ──fetch, URL relativa──► rotas existentes da API (tabela ROUTES)
+```
+
+- `api/routes/ui.py` (rotas e middleware) e `api/static/` (três arquivos, lidos por
+  `importlib.resources` na importação; vão no wheel e, por ele, na imagem). A raiz de composição
+  (`app.py`) inclui o router e o middleware, dentro do `CorrelationIdMiddleware`.
+- `/docs`, `/redoc` e `/openapi.json` não recebem a CSP (o Swagger UI usa CDN).
+- Testes: rotas e cabeçalhos (`tests/unit/api/test_ui_routes.py`), conteúdo estático
+  (`tests/unit/api/test_ui_static_files.py`) e renderização num Edge/Chrome headless instalado
+  (`tests/e2e/test_ui_browser.py`, pulado sem navegador); o job `smoke` da CI confere `/` e `/ui`.
+
 ## Fluxo principal (conciliação)
 
 ```
