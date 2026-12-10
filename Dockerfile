@@ -5,7 +5,7 @@
 ARG PYTHON_IMAGE=python:3.13-slim
 
 # ---------------------------------------------------------------- uv (binário, tag fixa)
-FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.14 AS uv
 
 # ---------------------------------------------------------------- builder
 FROM ${PYTHON_IMAGE} AS builder
