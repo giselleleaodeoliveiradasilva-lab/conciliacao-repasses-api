@@ -4,7 +4,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
-## [1.0.0] - 2026-12-09
+## [1.0.0] - 2026-12-10
 
 Primeira versão: o MVP do roadmap (itens 1 a 8) concluído. Esta seção reúne todos os incrementos até aqui.
 
