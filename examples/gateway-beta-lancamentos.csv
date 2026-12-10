@@ -1,0 +1,3 @@
+transaction_id,transaction_date,gross_amount,currency
+BETA-001,2026-03-10,80.00,BRL
+BETA-003,2026-03-10,200.00,BRL

@@ -1,6 +1,6 @@
 [project]
 name = "conciliacao"
-version = "0.1.0"
+version = "1.0.0"
 description = "Conciliação e Auditoria de Repasses Financeiros"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -66,11 +66,15 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # assert é permitido em testes
 
+[tool.ruff.lint.isort]
+# examples/ (demo) e scripts/ (rastreabilidade) ficam fora do pacote, na raiz (ADR-0022).
+known-first-party = ["examples", "scripts"]
+
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 python_version = "3.13"
 strict = true
-files = ["src", "tests", "migrations"]
+files = ["src", "tests", "migrations", "examples", "scripts"]
 plugins = ["pydantic.mypy"]
 
 # ---------------------------------------------------------------- pytest

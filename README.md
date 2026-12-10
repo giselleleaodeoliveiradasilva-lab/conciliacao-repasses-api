@@ -1,6 +1,7 @@
 # Conciliação e Auditoria de Repasses Financeiros
 
-> 🚧 **Status: em construção.** Documentação, regras de negócio, skills e agentes definidos; implementação em andamento por incrementos.
+> **Versão 1.0.0** — MVP concluído (ver o [Roadmap](#roadmap)). Antes de usar, leia as
+> [Limitações conhecidas](#limitações-conhecidas).
 
 Sistema que **concilia liquidações financeiras recebidas de adquirentes/parceiros com os registros internos**,
 identifica divergências com critérios objetivos e mantém uma **trilha de auditoria imutável e verificável**.
@@ -47,6 +48,7 @@ infrastructure/ ├─► application/ (casos de uso, portas) ─► domain/ (re
 | [Glossário](docs/glossario.md) | Termos de domínio PT-BR ↔ código |
 | [Arquitetura](docs/arquitetura.md) | Camadas, dependências, fluxo |
 | [ADRs](docs/adr/) | Decisões arquiteturais registradas |
+| [Matriz de rastreabilidade](docs/rastreabilidade.md) | Testes, ADRs e código que citam cada regra (gerada) |
 | [Skills e Agentes](docs/skills-e-agentes.md) | Fluxo de desenvolvimento assistido com Claude Code |
 
 ## Desenvolvimento assistido por agentes
@@ -85,6 +87,28 @@ docker compose down -v         # para e apaga o volume do banco
 A imagem (`Dockerfile`, multi-stage com `uv`, `python:3.13-slim`, usuário não-root `app`, sem
 dependências de desenvolvimento) não é publicada em registro nenhum. Decisões no
 [ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md).
+
+### Demonstração ponta a ponta (`examples/demo.py`)
+
+Com a pilha no ar e o banco **vazio** (por exemplo, logo depois de `docker compose down -v` e
+`docker compose up --build`), o demo percorre todo o fluxo da API e confere cada resposta. Usa
+só a biblioteca padrão do Python (3.13), então não precisa de `uv sync`:
+
+```bash
+python examples/demo.py                                   # http://127.0.0.1:8000
+python examples/demo.py --base-url http://127.0.0.1:8000  # ou CONCILIACAO_API_URL=...
+```
+
+Com as origens fictícias `adquirente-alfa` e `gateway-beta` e os arquivos de `examples/`
+(dois contratos JSON e quatro lotes CSV), ele verifica health checks, contratos com
+`Idempotency-Key`, importação e reimportação dos lotes, a conciliação em 2026-03-20, a listagem,
+o ajuste manual de um `DIVERGENTE`, a trilha e a cadeia de auditoria e as duas exportações CSV.
+Os resultados esperados cobrem `CONCILIADO` (inclusive o arredondamento bancário da RN-03 e a
+tolerância de valor), `DIVERGENTE` com `VALOR`, com `PRAZO` e com os dois, `DUPLICADO` e
+`PENDENTE`; a tabela está na docstring do `examples/demo.py`. Termina com código `0` e um resumo
+por chave, ou com `1` e o motivo na primeira resposta inesperada. Se o banco já tiver contrato
+ou resultado dessas origens, ele para antes de gravar qualquer coisa. É o smoke test da CI
+([ADR-0022](docs/adr/0022-ci-dependabot-demo-e-rastreabilidade.md)).
 
 ### Variáveis de ambiente
 
@@ -131,6 +155,33 @@ a falta de Docker passa a **falhar** a execução.
 ```bash
 REQUIRE_DOCKER=1 uv run pytest
 ```
+
+#### Matriz de rastreabilidade
+
+[`docs/rastreabilidade.md`](docs/rastreabilidade.md) lista, para cada regra `RN-xx`, os testes
+`test_rnXX_` que a citam (`arquivo::teste`), os ADRs e os arquivos de código que a mencionam, e
+destaca regra sem teste. É gerada por script (só biblioteca padrão); depois de mudar regras,
+testes, ADRs ou código, regenere-a:
+
+```bash
+uv run python scripts/gerar_rastreabilidade.py           # reescreve docs/rastreabilidade.md
+uv run python scripts/gerar_rastreabilidade.py --check   # só confere (código 1 se desatualizada)
+```
+
+### Integração contínua
+
+O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda em todo push na `main` e
+em todo pull request, com token só de leitura, e cancela a execução anterior do mesmo ref:
+
+| Job | O que faz |
+|---|---|
+| `quality` | `uv sync --locked`, `ruff format --check`, `ruff check`, `mypy`, `lint-imports`, `pytest` com `REQUIRE_DOCKER=1` (e o `fail_under` de 85%) e a matriz de rastreabilidade com `--check` |
+| `smoke` | build da imagem, `docker compose` com o `.env.example`, espera a API ficar *healthy*, roda o `examples/demo.py` e sempre termina com `docker compose down -v` |
+
+As actions são fixadas pelo SHA completo do commit (com a versão no comentário) e nada é
+publicado. O [Dependabot](.github/dependabot.yml) propõe, toda semana e agrupadas, atualizações
+das actions, das imagens do `Dockerfile` e dos pacotes Python do `uv.lock`
+([ADR-0022](docs/adr/0022-ci-dependabot-demo-e-rastreabilidade.md)).
 
 ### Banco de dados e migrações
 
@@ -184,6 +235,10 @@ espaços nas bordas dos campos ou BOM) não grava nada (RN-20).
 > **Atenção: a API NÃO tem autenticação** (decisão do MVP). Não a exponha publicamente nem em rede
 > compartilhada sem uma camada de autenticação à frente (por exemplo, um proxy reverso ou gateway
 > que autentique as requisições).
+
+Os exemplos `curl` abaixo mostram cada rota isoladamente. Para ver todas em sequência, com dados
+de exemplo e conferência das respostas, rode o
+[demo ponta a ponta](#demonstração-ponta-a-ponta-examplesdemopy).
 
 Com o banco migrado (seção anterior), suba a API informando `DATABASE_URL` (obrigatória: sem ela, a
 inicialização falha com mensagem explicativa; ver [Variáveis de ambiente](#variáveis-de-ambiente)),
@@ -545,6 +600,82 @@ content-disposition: attachment; filename="audit-events.csv"
   ([ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md)), sem CSV
   parcial.
 
+## Limitações conhecidas
+
+Registradas nos ADRs (decisões ou riscos aceitos do MVP, não defeitos):
+
+- **Sem autenticação.** A API não autentica ninguém, e o autor das ações manuais é o informado no
+  corpo, sob responsabilidade de quem chama a API ([ADR-0018](docs/adr/0018-rotas-http-das-acoes-manuais.md));
+  o compose publica a porta só em `127.0.0.1` ([ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md)).
+- **Cadeia de auditoria sem âncora externa (RN-33).** A verificação não detecta a remoção do
+  último evento (ou dos últimos N) nem a reescrita consistente de um evento e de todos os
+  seguintes, com os hashes recalculados: o resultado continua `intact=true`. O teste de
+  caracterização
+  `tests/integration/test_audit_trail.py::test_rn33_removing_the_last_event_is_not_detectable_by_the_chain`
+  documenta o limite. A defesa é o trigger append-only (RN-32) mais uma aplicação que não rode
+  como superusuário (um superusuário contorna qualquer trigger); ancorar o último hash fora do
+  banco está fora do escopo
+  ([ADR-0014](docs/adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0004](docs/adr/0004-auditoria-append-only-com-hash-encadeado.md)).
+- **Pilha do compose com o superusuário do PostgreSQL.** O `docker-compose.yml` conecta a API e
+  a migração com o superusuário padrão da imagem do PostgreSQL (`POSTGRES_USER`). Um
+  superusuário contorna o trigger append-only (RN-32), então essa pilha serve só para o ambiente
+  local e não deve ser usada assim fora dele
+  ([ADR-0014](docs/adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md)).
+- **Execução sem retrato único do banco.** A conciliação lê liquidações, lançamentos e contratos
+  em comandos separados, em `READ COMMITTED`: uma importação confirmada entre eles pode ser vista
+  pela metade (por exemplo, o lançamento sem a liquidação do mesmo lote). A chave pode ser
+  finalizada com o dado parcial e, na execução seguinte, sair como
+  `FINALIZED_DIFFERS_FROM_ENGINE`, com correção manual; o efeito equivale a uma chegada tardia
+  ([ADR-0015](docs/adr/0015-execucao-da-conciliacao-persistida.md)).
+- **Execuções e ações manuais serializadas globalmente.** Uma ação manual espera a execução em
+  curso terminar (e vice-versa), e os anexos à trilha são serializados; aceitável no volume do
+  MVP ([ADR-0014](docs/adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0015](docs/adr/0015-execucao-da-conciliacao-persistida.md), [ADR-0017](docs/adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md)).
+- **Requisição repetida com a mesma `Idempotency-Key` espera sem limite de tempo** enquanto a
+  primeira durar (sem `lock_timeout`), ocupando uma conexão do pool e uma thread
+  ([ADR-0013](docs/adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md)).
+- **Composição do grupo não registrada.** O resultado guardado não registra quais liquidações
+  compunham a chave, e a resolução de `DUPLICADO` não indica qual liquidação foi aceita (o motivo
+  documenta a escolha) ([ADR-0014](docs/adr/0014-resultados-persistidos-e-trilha-de-auditoria-append-only.md), [ADR-0017](docs/adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md)).
+- **Tamanho de autor e motivo só no domínio.** Os limites de 128 e 1.000 caracteres não têm
+  `CHECK` no banco: quem gravar sem passar pela aplicação grava textos maiores
+  ([ADR-0017](docs/adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md)).
+- **RN-22: `POST /reconciliations` sem `Idempotency-Key`.** A retentativa depois de um timeout
+  executa de novo: o efeito é seguro pela RN-23, mas a resposta descreve a nova execução
+  ([ADR-0016](docs/adr/0016-borda-http-da-conciliacao-e-da-auditoria.md)). As chaves das demais
+  rotas não expiram nem são excluídas, e a tabela cresce a cada requisição com chave
+  ([ADR-0013](docs/adr/0013-idempotency-key-reivindicada-na-transacao-do-efeito.md),
+  [ADR-0018](docs/adr/0018-rotas-http-das-acoes-manuais.md)).
+- **RN-30: `DIVERGENTE` que o motor hoje daria como `DUPLICADO`** (por exemplo, uma segunda
+  liquidação depois de um órfão finalizado) não tem caminho manual: o ajuste só leva a
+  `CONCILIADO` e não há estorno de `DIVERGENTE`. A chave fica `FINALIZED_DIFFERS_FROM_ENGINE`,
+  sinal que aparece só na resposta do `POST /reconciliations`
+  ([ADR-0017](docs/adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md),
+  [ADR-0016](docs/adr/0016-borda-http-da-conciliacao-e-da-auditoria.md)).
+- **Estorno sem dados novos volta ao mesmo status** na execução seguinte, com novo resultado e
+  novo evento automático ([ADR-0017](docs/adr/0017-acoes-manuais-de-ajuste-resolucao-e-estorno.md)).
+- **Sem paginação nem filtros.** As listagens e as exportações devolvem tudo de uma vez, montado
+  em memória ([ADR-0016](docs/adr/0016-borda-http-da-conciliacao-e-da-auditoria.md),
+  [ADR-0020](docs/adr/0020-exportacao-csv-segura.md)).
+- **Linha gravada ilegível fora das listagens.** As leituras `current()` (usada pela execução e
+  pelas ações manuais) e `last_for_append` (ao anexar eventos) não ganharam o `500` próprio do
+  ADR-0019: diante de uma linha adulterada, respondem o `500` genérico
+  ([ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md)).
+- **Chave `PENDENTE` por data fora da faixa não diz o motivo** e fica assim até a correção dos
+  dados de origem ([ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md)).
+- **RN-43: ambiguidade do `'=x`.** Um texto gravado que já comece com `'` seguido de caractere
+  perigoso sai igual e fica indistinguível de um texto protegido; a lista de prefixos é só a da
+  RN-43 (espaço inicial antes de `=` ou variantes Unicode não são prefixados)
+  ([ADR-0020](docs/adr/0020-exportacao-csv-segura.md)).
+- **Imagens base por tag, sem *digest*** (`python:3.13-slim`, `uv`, `postgres:17.6`; mantido
+  na 1.0.0 por decisão da usuária): uma atualização da tag entra no próximo build
+  ([ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md)). O Dependabot não acompanha
+  o `postgres:17.6` do compose (fora do Dependabot por decisão) nem, com garantia, a imagem do
+  Python, que vem de um `ARG`
+  ([ADR-0022](docs/adr/0022-ci-dependabot-demo-e-rastreabilidade.md)).
+- **Memória do upload.** Um lote grande ocupa várias vezes o seu tamanho em memória durante a
+  leitura; dimensione o contêiner para `CONCILIACAO_MAX_UPLOAD_BYTES`
+  ([ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md)).
+
 ## Roadmap
 
 - [x] 1. Regras de negócio, arquitetura, ADRs, skills e agentes
@@ -554,4 +685,4 @@ content-disposition: attachment; filename="audit-events.csv"
 - [x] 5. Importação CSV idempotente
 - [x] 6. API REST (6a — base da API e `POST /batches`; 6b — cadastro e listagem de contratos; 6c — `Idempotency-Key`)
 - [x] 7. Auditoria com hash encadeado e estorno/ajuste (7a — resultados persistidos, trilha append-only com hash encadeado e verificação da cadeia; 7b1 — caso de uso `RunReconciliation`, que grava os resultados e as transições automáticas numa transação; 7b2 — rotas `POST /reconciliations`, `GET /reconciliation-results`, `GET /audit-events` e `GET /audit-events/verification`; 7c1 — casos de uso de ajuste, resolução e estorno manuais; 7c2 — entregue: rotas HTTP das ações manuais, com `Idempotency-Key`, e consulta de um resultado por id)
-- [ ] 8. Docker, CI e exemplos de uso (8a — entregue: datas fora da faixa isoladas por chave no motor, tetos de datas e prazos na borda e registros gravados ilegíveis, [ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md); 8b — entregue: exportação CSV segura dos resultados vigentes e da trilha de auditoria, `GET /exports/reconciliation-results.csv` e `GET /exports/audit-events.csv`, [ADR-0020](docs/adr/0020-exportacao-csv-segura.md); 8c — entregue: configuração por `Settings` com `DATABASE_URL` e `CONCILIACAO_MAX_UPLOAD_BYTES`, health checks `GET /health/live` e `GET /health/ready`, `Dockerfile` e `docker-compose.yml` com PostgreSQL 17.6 e migração, [ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md))
+- [x] 8. Docker, CI e exemplos de uso (8a — entregue: datas fora da faixa isoladas por chave no motor, tetos de datas e prazos na borda e registros gravados ilegíveis, [ADR-0019](docs/adr/0019-datas-fora-da-faixa-e-registros-gravados-ilegiveis.md); 8b — entregue: exportação CSV segura dos resultados vigentes e da trilha de auditoria, `GET /exports/reconciliation-results.csv` e `GET /exports/audit-events.csv`, [ADR-0020](docs/adr/0020-exportacao-csv-segura.md); 8c — entregue: configuração por `Settings` com `DATABASE_URL` e `CONCILIACAO_MAX_UPLOAD_BYTES`, health checks `GET /health/live` e `GET /health/ready`, `Dockerfile` e `docker-compose.yml` com PostgreSQL 17.6 e migração, [ADR-0021](docs/adr/0021-configuracao-health-checks-e-docker.md); 8d — entregue: CI no GitHub Actions com actions fixadas por SHA, Dependabot, `examples/demo.py` como smoke test, matriz de rastreabilidade gerada por script e versão 1.0.0, [ADR-0022](docs/adr/0022-ci-dependabot-demo-e-rastreabilidade.md))

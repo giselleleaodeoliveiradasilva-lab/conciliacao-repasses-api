@@ -56,7 +56,7 @@ def create_app(
         raise ValueError(f"max_upload_bytes must be between 1 and {MAX_ALLOWED_BYTES}")
     app = FastAPI(
         title="Conciliação e Auditoria de Repasses Financeiros",
-        version="0.1.0",
+        version="1.0.0",
         description="Sem autenticação (MVP): não exponha publicamente sem uma camada à frente.",
     )
     app.state.wiring = Wiring(

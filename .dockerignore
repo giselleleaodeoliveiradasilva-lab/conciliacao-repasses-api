@@ -2,6 +2,7 @@
 # alembic.ini e migrations/. Nada de ambiente local, caches, segredos, testes ou docs.
 .git
 .gitignore
+.gitattributes
 .venv
 **/__pycache__
 **/*.py[cod]
@@ -18,6 +19,8 @@ coverage.xml
 .env.*
 tests
 docs
+examples
+scripts
 .claude
 CLAUDE.md
 CHANGELOG.md

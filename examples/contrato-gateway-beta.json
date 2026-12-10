@@ -1,0 +1,1 @@
+{"source": "gateway-beta", "currency": "BRL", "fee_rate": "0.025", "fixed_fee": "0.00", "amount_tolerance": "0.01", "settlement_days": 1, "date_tolerance_days": 0, "valid_from": "2026-01-01", "valid_until": null}

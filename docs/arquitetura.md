@@ -396,7 +396,24 @@ docker compose up --build            # credenciais em .env (copiado de .env.exam
 
 - **Imagem** (`Dockerfile`, multi-stage): `builder` com `uv` (tag fixa) e `uv sync --locked --no-dev --no-editable` (dependências primeiro, para cache; depois o projeto); `runtime` `python:3.13-slim` só com o `.venv`, `alembic.ini` e `migrations/`, usuário `app` (UID 10001), uvicorn com `--no-access-log`. `HEALTHCHECK` da imagem em `/health/live` (a imagem garante o próprio processo; o banco é externo), sobreposto no compose por `/health/ready`. A sonda usa `urllib.request` do Python da imagem (sem `curl`).
 - **Configuração**: o compose monta `DATABASE_URL` a partir de `POSTGRES_USER`, `POSTGRES_PASSWORD` e `POSTGRES_DB` (obrigatórias, `${VAR:?...}`) e repassa `CONCILIACAO_MAX_UPLOAD_BYTES` (padrão 10 MiB). `.env.example` só tem valores fictícios; `.env` está no `.gitignore` e no `.dockerignore`.
-- **Testes**: `tests/unit/test_docker_files.py` fixa por texto que o compose usa a mesma imagem do PostgreSQL dos testes (`POSTGRES_IMAGE`), as dependências da `api`, a porta só em `127.0.0.1`, o usuário não-root e o `.dockerignore`. A pilha é validada manualmente com `docker compose up --build`.
+- **Testes**: `tests/unit/test_docker_files.py` fixa por texto que o compose usa a mesma imagem do PostgreSQL dos testes (`POSTGRES_IMAGE`), as dependências da `api`, a porta só em `127.0.0.1`, o usuário não-root e o `.dockerignore`. A pilha é validada manualmente com `docker compose up --build` e, desde o 8d, pelo job `smoke` da CI.
+
+## Fora do pacote: CI, demo e rastreabilidade (incremento 8d)
+
+Decisões no [ADR-0022](adr/0022-ci-dependabot-demo-e-rastreabilidade.md). Nada disso entra nas
+camadas: são clientes ou ferramentas na raiz do repositório, fora do wheel, da imagem
+(`.dockerignore`) e da medição de cobertura, mas verificados por `ruff` e `mypy`.
+
+- **`examples/demo.py`**: cliente HTTP só com a biblioteca padrão, que conversa com a API como
+  qualquer cliente externo (nunca importa `conciliacao`). O envio passa pela porta `Transport`:
+  `UrllibTransport` na linha de comando e, no teste e2e, um transporte sobre o `TestClient`.
+- **`scripts/gerar_rastreabilidade.py`**: lê `docs/regras-de-negocio.md`, `tests/` (com `ast`),
+  `docs/adr/`, `src/` e `migrations/` como texto, sem importar o projeto, e gera
+  `docs/rastreabilidade.md`.
+- **`.github/workflows/ci.yml`**: job `quality` (as mesmas verificações locais, com
+  `REQUIRE_DOCKER=1`, mais a matriz com `--check`) e job `smoke` (build da imagem, pilha do
+  compose acima com `.env.example`, `examples/demo.py`, `down -v`), que substitui a validação
+  manual da pilha. `.github/dependabot.yml` propõe as atualizações.
 
 ## Fluxo principal (conciliação)
 

@@ -32,6 +32,15 @@ Skills são instruções carregadas sob demanda quando a tarefa se encaixa na de
 4. Você revisa o resumo e autoriza o commit
 ```
 
+### Matriz de rastreabilidade
+Toda mudança que acrescente ou altere um teste `test_rnXX_`, uma regra ou uma menção a uma regra
+num ADR ou no código exige regenerar `docs/rastreabilidade.md` antes do commit:
+
+```bash
+uv run python scripts/gerar_rastreabilidade.py           # regenera a matriz
+uv run python scripts/gerar_rastreabilidade.py --check   # o que a CI roda (falha se desatualizada)
+```
+
 ### Como acionar no Claude Code
 Peça em linguagem natural, citando o agente:
 

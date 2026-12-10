@@ -1,0 +1,114 @@
+# CI do projeto (ADR-0022). Nada é publicado: sem registro de imagens, sem artefatos.
+# Toda action é fixada pelo SHA completo do commit, com a versão no comentário; o Dependabot
+# (.github/dependabot.yml) propõe as atualizações.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Token só de leitura para todos os jobs.
+permissions:
+  contents: read
+
+# Um push novo no mesmo ref (branch ou PR) cancela a execução anterior.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Qualidade (lint, tipos, camadas, testes, rastreabilidade)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar uv e Python 3.13
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Dependências (exatamente as do uv.lock)
+        run: uv sync --locked
+
+      - name: Formatação
+        run: uv run ruff format --check .
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Tipos
+        run: uv run mypy
+
+      - name: Direção das camadas
+        run: uv run lint-imports
+
+      # O runner tem Docker: os testes de integração e e2e sobem o PostgreSQL com
+      # testcontainers, e REQUIRE_DOCKER=1 transforma a falta de Docker em falha. O fail_under
+      # do pyproject.toml vale: a cobertura não é desligada.
+      - name: Testes com cobertura
+        env:
+          REQUIRE_DOCKER: "1"
+        run: uv run pytest
+
+      - name: Matriz de rastreabilidade atualizada
+        run: uv run python scripts/gerar_rastreabilidade.py --check
+
+  # Build da imagem, pilha do compose e demo ponta a ponta. O build fica neste job: a imagem
+  # só serve à pilha local do compose, e um job separado exigiria exportá-la e importá-la
+  # (artefato) sem ganho, já que nada é publicado. O passo de build é separado do "up" para
+  # que uma falha de build apareça como tal no log.
+  smoke:
+    name: Smoke (imagem, docker compose e examples/demo.py)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar uv (para rodar o demo com Python 3.13)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          python-version: "3.13"
+          enable-cache: false
+
+      - name: Build da imagem
+        run: docker compose --env-file .env.example build
+
+      # .env.example só tem valores fictícios; a pilha vive só neste runner.
+      - name: Subir a pilha e aguardar a API healthy
+        run: |
+          docker compose --env-file .env.example up -d
+          api="$(docker compose --env-file .env.example ps -q api)"
+          for _ in $(seq 1 60); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$api")"
+            echo "api: $status"
+            if [ "$status" = "healthy" ]; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "a API não ficou healthy em 180 s" >&2
+          docker compose --env-file .env.example ps -a
+          exit 1
+
+      - name: Demo ponta a ponta contra a API
+        run: uv run --no-project examples/demo.py --base-url http://127.0.0.1:8000
+
+      - name: Logs da pilha (só em falha)
+        if: failure()
+        run: docker compose --env-file .env.example logs --no-color
+
+      - name: Derrubar a pilha e apagar o volume
+        if: always()
+        run: docker compose --env-file .env.example down -v

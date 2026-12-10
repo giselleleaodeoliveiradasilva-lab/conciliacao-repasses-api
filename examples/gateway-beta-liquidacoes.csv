@@ -1,0 +1,4 @@
+transaction_id,settlement_id,settlement_date,net_amount,currency
+BETA-001,BETA-ST-001,2026-03-11,77.99,BRL
+BETA-002,BETA-ST-002,2026-03-20,50.00,BRL
+BETA-003,BETA-ST-003,2026-03-13,190.00,BRL

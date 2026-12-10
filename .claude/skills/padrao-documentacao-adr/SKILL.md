@@ -21,6 +21,7 @@ description: Padrão de documentação do projeto — quando e como escrever ADR
 | Funcionalidade visível (endpoint, comando) | `README.md` (exemplo de uso) |
 | Fim de incremento | `CHANGELOG.md` |
 | Skill ou agente novo/alterado | `docs/skills-e-agentes.md` |
+| Teste `test_rnXX_` novo ou alterado, regra nova ou mudada, ou menção nova a uma regra num ADR ou no código | `docs/rastreabilidade.md` (regenerar com `uv run python scripts/gerar_rastreabilidade.py`; a CI roda `--check`) |
 
 Documentação desatualizada é tratada como defeito pelo Agente Revisor.
 

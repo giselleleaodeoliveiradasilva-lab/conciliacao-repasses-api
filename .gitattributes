@@ -1,0 +1,7 @@
+# Fins de linha (ADR-0022). O repositório guarda texto com LF, qualquer que seja o
+# core.autocrlf de quem faz o commit; no Windows (autocrlf=true) a cópia de trabalho continua
+# com CRLF, o que o Dockerfile (BuildKit), o compose e o Python aceitam.
+* text=auto
+
+# Scripts de shell rodam em Linux (contêineres, CI): CRLF quebraria o shebang e os comandos.
+*.sh text eol=lf
